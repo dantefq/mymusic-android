@@ -12,8 +12,11 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 
-@Composable fun PlayPauseGlyph(playing: Boolean, color: Color, modifier: Modifier = Modifier) {
-    val fraction by animateFloatAsState(if (playing) 1f else 0f, tween(220), label = "transport morph")
+@Composable fun PlayPauseGlyph(playing: Boolean, color: Color, modifier: Modifier = Modifier, animated: Boolean = true) {
+    val target = if (playing) 1f else 0f
+    val fraction = if (animated && LocalVisualMotion.current) {
+        animateFloatAsState(target, tween(160), label = "transport morph").value
+    } else target
     val description = if (playing) l("Pause") else l("Play")
     Canvas(modifier.size(28.dp).semantics { contentDescription = description }) {
         fun polygon(from: List<Pair<Float, Float>>, to: List<Pair<Float, Float>>) {

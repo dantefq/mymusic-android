@@ -11,10 +11,10 @@ fun albumKey(track: Track): String = when {
 fun albumTracks(tracks: List<Track>, key: String): List<Track> = tracks.filter { albumKey(it) == key }
     .sortedWith(compareBy<Track> { if (it.trackNumber > 0) it.trackNumber else Int.MAX_VALUE }.thenBy { it.title.lowercase(Locale.ROOT) })
 
-private val artistSeparator = Regex("(?i)\\s*[;(\\[]?\\s*\\b(?:feat\\.?|ft\\.?|featuring)\\s+|[;\\u0000]|\\s+[&×x/]\\s+")
+private val artistSeparator = Regex("(?i)\\s*[(\\[]?\\s*\\b(?:featuring|feat|ft)\\.?\\s+|[;,\\u0000]|\\s+[&×x/+·]\\s+")
 private val titleCredit = Regex("(?i)[(\\[]\\s*(?:feat\\.?|ft\\.?|featuring)\\s+([^\\])]+)[)\\]]")
 
-/** Explicit credit separators only: punctuation in names such as AC/DC is preserved. */
+/** Split common credit delimiters while keeping unspaced name punctuation such as AC/DC. */
 fun artistNames(track: Track): List<String> =
     (listOf(track.artist) + titleCredit.findAll(track.title).map { it.groupValues[1] }.toList())
         .flatMap { it.split(artistSeparator) }.map { it.trim(' ', '(', ')', '[', ']') }

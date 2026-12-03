@@ -18,13 +18,10 @@ import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.result.IntentSenderRequest
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.ExperimentalAnimationApi
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutVertically
-import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -39,12 +36,14 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -53,9 +52,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.blur
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -63,8 +59,6 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
-import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
@@ -76,7 +70,6 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
-import androidx.core.graphics.drawable.toBitmap
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.compose.ui.graphics.luminance
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -87,10 +80,6 @@ import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import androidx.room.withTransaction
-import coil.compose.AsyncImage
-import coil.Coil
-import coil.request.ImageRequest
-import androidx.palette.graphics.Palette
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -98,6 +87,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.withContext
 import kotlin.math.roundToLong
 
@@ -118,6 +108,18 @@ class MainActivity : ComponentActivity() {
     private val metadata by lazy { Metadata(this, db.tracks()) }
     private val bookMetadata by lazy { BookMetadata(this) }
     private val bookBookmarks by lazy { BookBookmarks(this) }
+    private val bookArchive by lazy { BookArchive(this) }
+    private val musicFolderSettings by lazy { MusicFolderSettings(this) }
+    private val chooseMusicFolder = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri != null) {
+            val folder = MusicFolder.from(uri)
+            if (folder == null) message = localized("Choose a folder in device storage")
+            else {
+                musicFolderSettings.select(folder)
+                scan(allowAutoCleanup = false)
+            }
+        }
+    }
     private var controller by mutableStateOf<MediaController?>(null)
     private var activityDestroyed = false
     private var scanJob: Job? = null
@@ -193,6 +195,8 @@ class MainActivity : ComponentActivity() {
         window.statusBarColor = android.graphics.Color.rgb(12, 16, 24)
         window.navigationBarColor = android.graphics.Color.rgb(12, 16, 24)
         window.decorView.systemUiVisibility = 0
+        WindowInsetsControllerCompat(window, window.decorView)
+            .show(androidx.core.view.WindowInsetsCompat.Type.systemBars())
         val future = MediaController.Builder(this, SessionToken(this, android.content.ComponentName(this, PlaybackService::class.java))).buildAsync()
         future.addListener({ runCatching { future.get() }
             .onSuccess { if (activityDestroyed) it.release() else controller = it }
@@ -206,11 +210,11 @@ class MainActivity : ComponentActivity() {
                     window.statusBarColor = background.toArgb()
                     window.navigationBarColor = background.toArgb()
                     WindowInsetsControllerCompat(window, window.decorView).apply {
-                        isAppearanceLightStatusBars = background.luminance() > .45f
-                        isAppearanceLightNavigationBars = background.luminance() > .45f
+                        isAppearanceLightStatusBars = background.luminance() > .179f
+                        isAppearanceLightNavigationBars = background.luminance() > .179f
                     }
                 }
-                LaunchReveal(enabled = animateIntro) { Screen() }
+            LaunchReveal(enabled = animateIntro && LocalVisualMotion.current) { Screen() }
             }
         }
     }
@@ -327,7 +331,10 @@ class MainActivity : ComponentActivity() {
     @OptIn(ExperimentalMaterial3Api::class)
     @Composable private fun Screen() {
         val library by remember {
-            db.tracks().observe().distinctUntilChanged().map(::indexLibrary).flowOn(Dispatchers.Default)
+            db.tracks().observe().distinctUntilChanged().combine(musicFolderSettings.changes.distinctUntilChanged()) { tracks, setting ->
+                val allowed = setting.active?.let { withContext(Dispatchers.IO) { it.mediaIds(applicationContext) } }
+                indexLibrary(if (allowed == null) tracks else tracks.filter { it.isAudiobook || it.id in allowed })
+            }.flowOn(Dispatchers.Default)
         }.collectAsStateWithLifecycle(LibraryIndex())
         val tracks = library.tracks
         val cachedBookDetails by bookMetadata.details.collectAsStateWithLifecycle()
@@ -341,6 +348,19 @@ class MainActivity : ComponentActivity() {
         val bookDetails = remember(books, cachedBookDetails) { books.mapNotNull { book ->
             matchingBookDetails(book, cachedBookDetails[book.key])?.let { book.key to it }
         }.toMap() }
+        val completedBooks by remember {
+            bookBookmarks.changes.map { saved -> saved.filterValues { it.completed }.mapValues { it.value.updatedAt } }
+                .distinctUntilChanged()
+        }.collectAsStateWithLifecycle(emptyMap())
+        LaunchedEffect(books, completedBooks, bookDetails, bookArtwork) {
+            books.forEach { book ->
+                val finished = completedBooks[book.key] ?: return@forEach
+                val details = bookDetails[book.key]
+                bookArchive.record(book.key, details?.title ?: book.title,
+                    details?.author?.ifBlank { book.author } ?: book.author,
+                    bookCoverUri(book, details, bookArtwork), finished)
+            }
+        }
         var selectedBookKey by rememberSaveable { mutableStateOf<String?>(null) }
         val presets by remember { db.eq().observe() }.collectAsStateWithLifecycle(emptyList())
         val plays by remember { db.plays().observeSince(System.currentTimeMillis() - 90L * 86400000) }.collectAsStateWithLifecycle(emptyList())
@@ -349,9 +369,25 @@ class MainActivity : ComponentActivity() {
             playCounts = withContext(Dispatchers.Default) { plays.groupingBy { it.trackId }.eachCount() }
         }
         val player = controller
+        val folderScope by remember { musicFolderSettings.changes.distinctUntilChanged() }
+            .collectAsStateWithLifecycle(musicFolderSettings.read())
+        LaunchedEffect(player, folderScope) {
+            val folder = folderScope.active ?: return@LaunchedEffect
+            val connected = player ?: return@LaunchedEffect
+            if (connected.mediaItemCount == 0) return@LaunchedEffect
+            val allowed = withContext(Dispatchers.IO) { folder.mediaIds(applicationContext) }
+            for (index in connected.mediaItemCount - 1 downTo 0) {
+                val item = connected.getMediaItemAt(index)
+                if (item.mediaMetadata.extras?.getString(BOOK_KEY) == null && item.mediaId.toLongOrNull() !in allowed) {
+                    connected.removeMediaItem(index)
+                }
+            }
+        }
         var mediaId by remember { mutableStateOf<String?>(null) }
         var playing by remember { mutableStateOf(false) }
         var playRequested by remember { mutableStateOf(false) }
+        var smartQueue by remember { mutableStateOf(false) }
+        val playbackOptions = remember { getSharedPreferences("playback", MODE_PRIVATE) }
         var shuffled by remember { mutableStateOf(false) }
         var repeatMode by remember { mutableIntStateOf(Player.REPEAT_MODE_OFF) }
         val navigation = rememberSaveable(saver = PlayerNavigation.Saver) { PlayerNavigation() }
@@ -360,7 +396,6 @@ class MainActivity : ComponentActivity() {
         val favoriteIds = rememberFavoriteTracks()
         val likedCount = remember(library.music, favoriteIds) { library.music.count { it.id in favoriteIds } }
         var mixBusy by remember { mutableStateOf(false) }
-        var mixGeneration by remember { mutableIntStateOf(0) }
         val page = navigation.page
         // The collapsed player's two-pixel rail needs no lyric/seek-bar frequency.
         val clock = rememberPlaybackClock(player, if (page == "player") 100L else 500L)
@@ -388,23 +423,20 @@ class MainActivity : ComponentActivity() {
                     // controller state while queued transport events are being dispatched.
                     mediaId = item?.mediaId
                 }
-                override fun onPlayWhenReadyChanged(requested: Boolean, reason: Int) {
-                    playRequested = requested && player?.playbackState != Player.STATE_ENDED
-                }
-                override fun onPlaybackStateChanged(state: Int) {
-                    playRequested = state != Player.STATE_ENDED && player?.playWhenReady == true
-                }
-                override fun onIsPlayingChanged(isPlaying: Boolean) { playing = isPlaying }
                 override fun onShuffleModeEnabledChanged(enabled: Boolean) { shuffled = enabled }
                 override fun onRepeatModeChanged(mode: Int) { repeatMode = mode }
                 override fun onEvents(p: Player, events: Player.Events) {
+                    playing = p.isPlaying
+                    playRequested = p.shouldShowPause()
+                    smartQueue = p.mediaItemCount > 0 && playbackOptions.getString("queue_mode", "off") == "smart"
                     if (p.mediaItemCount == 0) mediaId = null
                 }
             }
             player?.addListener(listener)
             mediaId = player?.currentMediaItem?.mediaId
             playing = player?.isPlaying == true
-            playRequested = player?.let { widgetRequestsPause(it.playWhenReady, it.playbackState, it.mediaItemCount > 0) } == true
+            playRequested = player?.shouldShowPause() == true
+            smartQueue = (player?.mediaItemCount ?: 0) > 0 && playbackOptions.getString("queue_mode", "off") == "smart"
             shuffled = player?.shuffleModeEnabled == true
             repeatMode = player?.repeatMode ?: Player.REPEAT_MODE_OFF
             onDispose { player?.removeListener(listener) }
@@ -465,16 +497,7 @@ class MainActivity : ComponentActivity() {
             navigation.openCollection("artist")
         }
         val collectionBack: () -> Unit = navigation::closeCollection
-        val togglePlay: () -> Unit = {
-            player?.let {
-                if (widgetRequestsPause(it.playWhenReady, it.playbackState, it.mediaItemCount > 0)) it.pause()
-                else if (it.mediaItemCount > 0) {
-                    if (it.playbackState == Player.STATE_ENDED) it.seekToDefaultPosition()
-                    if (it.playbackState == Player.STATE_IDLE) it.prepare()
-                    it.play()
-                }
-            }; Unit
-        }
+        val togglePlay: () -> Unit = { player?.togglePlayback() }
         val playNormal: (List<Track>, Track) -> Unit = { list, track ->
             if (settledQuery.isNotBlank()) {
                 play(library.music, track, "random")
@@ -485,8 +508,7 @@ class MainActivity : ComponentActivity() {
         }
 
         Box(Modifier.fillMaxSize()) {
-        Scaffold(modifier = Modifier.drawWithContent { if (page != "player") drawContent() }
-            .then(if (page == "player") Modifier.clearAndSetSemantics {} else Modifier),
+        Scaffold(modifier = if (page == "player") Modifier.clearAndSetSemantics {} else Modifier,
             containerColor = ink, snackbarHost = {
             SnackbarHost(snackbar) { data -> Snackbar(data, containerColor = raised, contentColor = white) }
         },
@@ -494,7 +516,7 @@ class MainActivity : ComponentActivity() {
                     Column {
                         if (active != null) MiniPlayer(active, playRequested, clock,
                             onOpen = navigation::openPlayer, onPlay = togglePlay,
-                            onQueue = { navigation.page = "queue" },
+                            onQueue = navigation::openQueue,
                             onOutput = { outputOpen = true },
                             onPrevious = { player?.seekToPreviousMediaItem() },
                             onNext = { player?.seekToNextMediaItem() })
@@ -529,7 +551,7 @@ class MainActivity : ComponentActivity() {
                         val group = duplicateGroups.orEmpty().firstOrNull { track in it.tracks }
                         group?.tracks?.firstOrNull()?.let { keep -> requestDuplicateDelete(listOf(DuplicateReplacement(track, keep))) }
                     }, modifier = Modifier.padding(inner))
-                "audiobooks" -> AudiobooksScreen(books, bookDetails, bookArtwork, bookBookmarks,
+                "audiobooks" -> AudiobooksScreen(books, bookDetails, bookArtwork, bookBookmarks, bookArchive,
                     selectedBookKey, { selectedBookKey = it }, inputEnabled = page != "player",
                     playingId = if (playing && page != "player") activeBook?.let { rawActive?.id } else null,
                     onPlay = { book, track, position -> play(book.chapters, track, startPosition = position, audiobook = book) },
@@ -540,7 +562,7 @@ class MainActivity : ComponentActivity() {
                     onUnlike = { toggleFavoriteTrack(this@MainActivity, it) }, onHome = goHome, modifier = Modifier.padding(inner))
                 "stats" -> StatsScreen(library.music, plays, onBack = { navigation.page = statsReturnPage }, onPlay = playNormal,
                     modifier = Modifier.padding(inner))
-                "queue" -> QueueScreen(player, onBack = { navigation.page = "library" }, modifier = Modifier.padding(inner))
+                "queue" -> QueueScreen(player, onBack = { navigation.back(equalizerReturnPage) }, modifier = Modifier.padding(inner))
                 "album" -> AlbumPage(library.albums[selectedAlbum].orEmpty(),
                     onArtist = openArtist,
                     onBack = collectionBack, onPlay = { list, track -> play(list, track) },
@@ -551,9 +573,10 @@ class MainActivity : ComponentActivity() {
                     onAlbum = { selectedAlbum = it; navigation.page = "album" },
                     modifier = Modifier.padding(inner))
                 else -> LibraryPage(library.music, library.music.size, query, settledQuery, { query = it },
-                    homeRequest = homeRequest, likedCount = likedCount, mixBusy = mixBusy, mixGeneration = mixGeneration,
+                    homeRequest = homeRequest, likedCount = likedCount, mixBusy = mixBusy,
+                    smartQueue = smartQueue, smartPlaying = smartQueue && playRequested,
+                    onMixToggle = { if (smartQueue) togglePlay() },
                     onLiked = { navigation.page = "liked" }, onStats = { statsReturnPage = "library"; navigation.page = "stats" },
-                    musicPlaying = playing && active?.isAudiobook == false && page != "player",
                     onArtist = { openArtist(it); query = "" },
                     onAlbumTrack = openAlbum,
                     onSmartPlay = {
@@ -562,8 +585,11 @@ class MainActivity : ComponentActivity() {
                             lifecycleScope.launch {
                                 try {
                                     val blocked = mediaId?.toLongOrNull()?.takeIf { library.music.size > 1 }?.let(::setOf).orEmpty()
-                                    val mix = SmartMixStore(this@MainActivity).next(library.music, plays, favoriteIds, blocked)
-                                    if (mix.isNotEmpty()) { play(mix, mix.first(), "smart"); playJob?.join(); mixGeneration++ }
+                                    val store = SmartMixStore(this@MainActivity)
+                                    val mix = store.next(library.music, plays, favoriteIds, blocked).ifEmpty {
+                                        store.next(library.music, plays, favoriteIds)
+                                    }
+                                    if (mix.isNotEmpty()) { play(mix, mix.first(), "smart"); playJob?.join() }
                                 } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
                                 catch (_: Exception) { message = localized("Could not create a mix. Try again.") }
                                 finally { mixBusy = false }
@@ -582,7 +608,7 @@ class MainActivity : ComponentActivity() {
         AnimatedVisibility(visible = navigation.page == "player", modifier = Modifier.fillMaxSize(),
             enter = slideInVertically(tween(320, easing = FastOutSlowInEasing)) { it },
             exit = slideOutVertically(tween(280, easing = FastOutSlowInEasing)) { it }) {
-            Column(Modifier.fillMaxSize().background(ink)) {
+            Column(Modifier.fillMaxSize().background(ink).statusBarsPadding()) {
             Box(Modifier.weight(1f)) { PlayerPage(active, playing, playRequested, clock, activeBook,
                 shuffled = shuffled, repeatMode = repeatMode,
                 onShuffle = { if (active?.isAudiobook != true) player?.shuffleModeEnabled = !shuffled },
@@ -590,10 +616,10 @@ class MainActivity : ComponentActivity() {
                 onOutput = { outputOpen = true },
                 onAlbumTrack = { active?.let(openAlbum) }, onArtist = openArtist,
                 onBack = navigation::closePlayer, onPlay = togglePlay,
+                onQueue = navigation::openQueue,
                 onPrevious = { player?.seekToPreviousMediaItem() }, onNext = { player?.seekToNextMediaItem() },
                 onSeek = { player?.seekTo(it) },
                 onEqualizer = { equalizerReturnPage = "player"; navigation.page = "equalizer" }) }
-            RootNavigationBar(contentPage, goDestination)
             }
         }
         }
@@ -628,22 +654,24 @@ class MainActivity : ComponentActivity() {
     @OptIn(ExperimentalFoundationApi::class)
     @Composable private fun LibraryPage(
         libraryTracks: List<Track>, total: Int, query: String, settledQuery: String, onQuery: (String) -> Unit,
-        homeRequest: Int, likedCount: Int, mixBusy: Boolean, mixGeneration: Int, onLiked: () -> Unit, onStats: () -> Unit,
+        homeRequest: Int, likedCount: Int, mixBusy: Boolean, smartQueue: Boolean, smartPlaying: Boolean,
+        onMixToggle: () -> Unit, onLiked: () -> Unit, onStats: () -> Unit,
         onSmartPlay: () -> Unit, onScan: () -> Unit, onOutput: () -> Unit,
         onAlbumTrack: (Track) -> Unit, onArtist: (String) -> Unit,
         onSettings: () -> Unit, onShuffle: (List<Track>) -> Unit,
-        onTrack: (List<Track>, Track) -> Unit, activeId: String?, inputEnabled: Boolean, musicPlaying: Boolean, modifier: Modifier = Modifier
+        onTrack: (List<Track>, Track) -> Unit, activeId: String?, inputEnabled: Boolean, modifier: Modifier = Modifier
     ) {
         var searchOpen by remember { mutableStateOf(false) }
         var toolsOpen by remember { mutableStateOf(false) }
         var searchType by remember { mutableStateOf("All") }
 
-        var tracksExpanded by rememberSaveable { mutableStateOf(false) }
-        var artistsExpanded by rememberSaveable { mutableStateOf(false) }
+        var collection by rememberSaveable { mutableStateOf("Albums") }
+        val columns = LocalAlbumColumns.current
+        val motion = LocalVisualMotion.current
         val listState = androidx.compose.foundation.lazy.rememberLazyListState()
         LaunchedEffect(homeRequest) {
             searchOpen = false; searchType = "All"; toolsOpen = false
-            tracksExpanded = false; artistsExpanded = false; listState.scrollToItem(0)
+            collection = "Albums"; listState.scrollToItem(0)
         }
 
         val preferences = remember { getSharedPreferences("library_view", MODE_PRIVATE) }
@@ -661,19 +689,26 @@ class MainActivity : ComponentActivity() {
         }
         val artists = browse.artists
         val albums = browse.albums
+        val albumRows = remember(albums, columns) { albums.chunked(columns) }
         BackHandler(searchOpen && inputEnabled) { searchOpen = false; onQuery("") }
         Column(modifier.fillMaxSize()) {
-            Row(Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-
-                Spacer(Modifier.weight(1f))
+            Row(Modifier.fillMaxWidth().heightIn(min = 60.dp).padding(start = 20.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(l("Library"), Modifier.weight(1f), color = white, fontFamily = headingFont,
+                    fontSize = 30.sp, fontWeight = FontWeight.Bold)
                 IconButton(onClick = { searchOpen = !searchOpen; if (!searchOpen) onQuery("") }) { Icon(Icons.Default.Search, l("Search"), tint = white) }
                 Box {
-                    IconButton(onClick = onSettings, modifier = Modifier.combinedClickable(onClick = onSettings, onLongClick = { toolsOpen = true })) {
-                        Icon(Icons.Default.Settings, l("Settings"), tint = white)
+                    IconButton(onClick = { toolsOpen = true }) {
+                        Icon(Icons.Default.MoreVert, l("Library options"), tint = white)
                     }
                     DropdownMenu(toolsOpen, onDismissRequest = { toolsOpen = false }) {
+                        DropdownMenuItem(text = { Text(l("Settings")) }, onClick = { toolsOpen = false; onSettings() })
                         DropdownMenuItem(text = { Text(l("Rescan library")) }, onClick = { toolsOpen = false; onScan() })
                         DropdownMenuItem(text = { Text(l("Output device")) }, onClick = { toolsOpen = false; onOutput() })
+                        DropdownMenuItem(text = { Text(l("Shuffle play")) }, enabled = tracks.isNotEmpty(),
+                            onClick = { toolsOpen = false; onShuffle(tracks) })
+                        DropdownMenuItem(text = { Text(l("Sort and filter")) }, onClick = { toolsOpen = false; sortOpen = true })
+                        DropdownMenuItem(text = { Text(l("Liked tracks") + " · $likedCount") }, onClick = { toolsOpen = false; onLiked() })
+                        DropdownMenuItem(text = { Text(l("Statistics")) }, onClick = { toolsOpen = false; onStats() })
                     }
                 }
             }
@@ -712,41 +747,50 @@ class MainActivity : ComponentActivity() {
                     }
                     if (tracks.isEmpty()) item("search_empty") { Text(l("No matching songs"), color = muted, modifier = Modifier.padding(vertical = 20.dp)) }
                 } else {
-                    item("smart") {
-                        MusicAtmosphere(total, musicPlaying)
-                        Spacer(Modifier.height(18.dp))
-                        SmartMixButton(onSmartPlay, enabled = total > 0, busy = mixBusy, generation = mixGeneration)
-                        ConceptDivider(Modifier.padding(top = 16.dp))
+                    item("smart") { SmartMixButton(if (smartQueue) onMixToggle else onSmartPlay,
+                        onSmartPlay, enabled = total > 0, busy = mixBusy, active = smartQueue, playing = smartPlaying) }
+                    item("collection_tabs") {
+                        Row(Modifier.fillMaxWidth().padding(vertical = 14.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf("Albums", "Tracks", "Artists").forEach { label ->
+                                val selected = collection == label
+                                val color by animateColorAsState(if (selected) accent else raised, tween(if (motion) 200 else 0), label = "library tab")
+                                Box(Modifier.weight(1f).clip(RoundedCornerShape(50)).background(color)
+                                    .selectable(selected, role = androidx.compose.ui.semantics.Role.Tab, onClick = { collection = label })
+                                    .heightIn(min = 48.dp).padding(horizontal = 4.dp), contentAlignment = Alignment.Center) {
+                                    Text(l(label), color = if (selected) MaterialTheme.colorScheme.onPrimary else white,
+                                        textAlign = androidx.compose.ui.text.style.TextAlign.Center, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+                        }
                     }
-                    item("personal") { LibraryShortcuts(likedCount, onLiked, onStats) }
-                    item("tracks_header") {
-                        SectionTitle(l("All Tracks"), tracksExpanded, trackCount(tracks.size),
-                            onSort = { sortOpen = true }) { tracksExpanded = !tracksExpanded }
-                    }
-                    items(if (tracksExpanded) tracks else tracks.take(3), key = { "track_${it.id}" }, contentType = { "track" }) { track ->
-                        TrackRow(track, activeId == track.id.toString(), Modifier.animateItem(
-                            fadeInSpec = tween(160), placementSpec = tween(260, easing = FastOutSlowInEasing), fadeOutSpec = tween(120))) { onTrack(tracks, track) }
-                    }
-                    if (tracks.size > 3 && !tracksExpanded) item("show_tracks") {
-                        Row(Modifier.fillMaxWidth().height(44.dp).clickable { tracksExpanded = true }, verticalAlignment = Alignment.CenterVertically) {
-                            Text(l("Show all") + " ${tracks.size}", color = accent, fontSize = 14.sp, modifier = Modifier.weight(1f))
-                            Icon(Icons.Default.ChevronRight, null, tint = accent)
+                    when (collection) {
+                        "Tracks" -> items(tracks, key = { "track_${it.id}" }, contentType = { "track" }) { track ->
+                            TrackRow(track, activeId == track.id.toString()) { onTrack(tracks, track) }
+                        }
+                        "Artists" -> items(browse.artistRows, key = { "artist_${it.first().name}" }, contentType = { "artist_pair" }) { pair ->
+                            Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                pair.forEach { artist -> ArtistTile(artist, Modifier.weight(1f)) { onArtist(artist.name) } }
+                                if (pair.size == 1) Spacer(Modifier.weight(1f))
+                            }
+                        }
+                        else -> items(albumRows, key = { "album_${it.first().first}" }, contentType = { "album_row" }) { row ->
+                            Row(Modifier.fillMaxWidth().padding(bottom = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                row.forEach { (_, songs) ->
+                                    val first = songs.first()
+                                    Column(Modifier.weight(1f).clip(RoundedCornerShape(12.dp)).clickable { onAlbumTrack(first) }) {
+                                        Artwork(first, Modifier.fillMaxWidth().aspectRatio(1f), 12.dp)
+                                        Text(first.album.ifBlank { first.title }, color = white, fontFamily = headingFont,
+                                            fontWeight = FontWeight.SemiBold, fontSize = 15.sp, maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 6.dp))
+                                    }
+                                }
+                                repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }
+                            }
                         }
                     }
                     if (tracks.isEmpty()) item("empty") {
                         Text(if (total == 0) l("Add music to your phone, then scan again.") else l("No matching songs"), color = muted, modifier = Modifier.padding(vertical = 24.dp))
                         TextButton(onClick = onScan) { Text(l("Rescan library")) }
-                    }
-                    item("artists_header") {
-                        ConceptDivider(Modifier.padding(top = 8.dp))
-                        SectionTitle(l("Artists"), artistsExpanded, artistCount(artists.size)) { artistsExpanded = !artistsExpanded }
-                    }
-                    items(if (artistsExpanded) browse.artistRows else browse.artistRows.take(1),
-                        key = { "artist_${it.first().name}" }, contentType = { "artist_pair" }) { pair ->
-                        Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            pair.forEach { artist -> ArtistTile(artist, Modifier.weight(1f)) { onArtist(artist.name) } }
-                            if (pair.size == 1) Spacer(Modifier.weight(1f))
-                        }
                     }
                 }
             }
@@ -770,21 +814,6 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    @Composable private fun SectionTitle(title: String, expanded: Boolean, count: String = "",
-        onSort: (() -> Unit)? = null, onToggle: () -> Unit) {
-        Column(Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 8.dp)) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text(title, fontFamily = headingFont, fontSize = 28.sp, color = white, modifier = Modifier.weight(1f).clickable(onClick = onToggle))
-                if (onSort != null) IconButton(onClick = onSort) { Icon(Icons.Default.Tune, l("Sort and filter"), tint = white, modifier = Modifier.size(22.dp)) }
-                IconButton(onClick = onToggle) {
-                    Icon(if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                        if (expanded) l("Collapse") else l("Show all"), tint = white)
-                }
-            }
-            if (count.isNotBlank()) Eyebrow(count)
-        }
-    }
-
     @OptIn(ExperimentalFoundationApi::class)
     @Composable private fun TrackRow(track: Track, active: Boolean, modifier: Modifier = Modifier,
         onClick: () -> Unit) {
@@ -795,7 +824,7 @@ class MainActivity : ComponentActivity() {
             Artwork(track, Modifier.size(56.dp), 5.dp)
             Spacer(Modifier.width(13.dp))
             Column(Modifier.weight(1f)) {
-                Text(track.title, color = if (active) accent else white, fontSize = 16.sp,
+                Text(track.title, color = if (active) readableAccent else white, fontSize = 16.sp,
                     fontFamily = headingFont, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Spacer(Modifier.height(4.dp))
                 ArtistCredits(track)
@@ -829,8 +858,9 @@ class MainActivity : ComponentActivity() {
                         Spacer(Modifier.height(18.dp))
                         Text(first?.album?.ifBlank { l("Unknown album") } ?: l("Unknown album"), color = white,
                             fontFamily = headingFont, fontSize = 34.sp, lineHeight = 38.sp)
-                        Text(first?.albumArtist?.ifBlank { first.artist }.orEmpty(), color = white, fontFamily = headingFont, fontSize = 20.sp,
-                            modifier = Modifier.clickable { first?.let { onArtist(artistNames(it).firstOrNull().orEmpty()) } }.padding(vertical = 5.dp))
+                        if (first != null) ArtistLinks(
+                            first.copy(artist = first.albumArtist.ifBlank { first.artist }), onArtist,
+                            Modifier.padding(vertical = 5.dp), size = 20)
                         Eyebrow(trackCount(songs.size) + " · " + stringResource(R.string.design_minutes_count, (songs.sumOf { it.durationMs } / 60_000).toInt()))
                         Spacer(Modifier.height(16.dp))
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -938,8 +968,8 @@ class MainActivity : ComponentActivity() {
         onPrevious: () -> Unit, onNext: () -> Unit) {
         val view = LocalView.current
         val transportLabel = if (playing) l("Pause") else l("Play")
-        Column(Modifier.fillMaxWidth().background(panel)) {
-            ConceptDivider()
+        Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)
+            .clip(RoundedCornerShape(16.dp)).background(raised)) {
             Row(Modifier.fillMaxWidth()
                 .pointerInput(Unit) {
                     var dy = 0f
@@ -975,7 +1005,7 @@ class MainActivity : ComponentActivity() {
                 }
                 IconButton(onClick = onPlay, modifier = Modifier.size(48.dp).semantics { contentDescription = transportLabel }) {
                     Box(Modifier.size(40.dp).clip(RoundedCornerShape(50)).background(accent), contentAlignment = Alignment.Center) {
-                        PlayPauseGlyph(playing, MaterialTheme.colorScheme.onPrimary, Modifier.size(22.dp).clearAndSetSemantics {})
+                        PlayPauseGlyph(playing, MaterialTheme.colorScheme.onPrimary, Modifier.size(22.dp).clearAndSetSemantics {}, animated = false)
                     }
                 }
                 IconButton(onClick = onNext, modifier = Modifier.size(48.dp)) {
@@ -991,9 +1021,10 @@ class MainActivity : ComponentActivity() {
 
     @Composable private fun MiniPlayerMetadata(track: Track, modifier: Modifier = Modifier) {
         val reveal = remember { androidx.compose.animation.core.Animatable(1f) }
-        LaunchedEffect(track.id) {
-            reveal.snapTo(.72f)
-            reveal.animateTo(1f, tween(140))
+        val motion = LocalVisualMotion.current
+        LaunchedEffect(track.id, motion) {
+            reveal.snapTo(if (motion) .72f else 1f)
+            if (motion) reveal.animateTo(1f, tween(140))
         }
         // One artwork/text tree even during rapid skips. Animate only its cached layer;
         // outgoing titles and covers no longer stay composed alongside new ones.
@@ -1012,10 +1043,11 @@ class MainActivity : ComponentActivity() {
     @Composable private fun PlayerPage(track: Track?, playing: Boolean, playRequested: Boolean, clock: PlaybackClock, book: Audiobook?,
         shuffled: Boolean, repeatMode: Int, onShuffle: () -> Unit, onRepeat: () -> Unit,
         onOutput: () -> Unit, onAlbumTrack: () -> Unit, onArtist: (String) -> Unit,
-        onBack: () -> Unit, onPlay: () -> Unit, onPrevious: () -> Unit,
+        onBack: () -> Unit, onPlay: () -> Unit, onQueue: () -> Unit, onPrevious: () -> Unit,
         onNext: () -> Unit, onSeek: (Long) -> Unit, onEqualizer: () -> Unit,
         modifier: Modifier = Modifier) {
         val view = LocalView.current
+        val motion = LocalVisualMotion.current
         var showLyrics by remember(track?.id) { mutableStateOf(false) }
         val context = LocalContext.current
         var showSleepTimer by remember { mutableStateOf(false) }
@@ -1025,9 +1057,9 @@ class MainActivity : ComponentActivity() {
         val favoriteIds = rememberFavoriteTracks()
         val favorite = track?.id in favoriteIds
         val heartScale = remember { androidx.compose.animation.core.Animatable(1f) }
-        LaunchedEffect(favorite) {
-            if (favorite) heartScale.animateTo(1.18f, tween(130))
-            heartScale.animateTo(1f, tween(190))
+        LaunchedEffect(favorite, motion) {
+            if (favorite && motion) heartScale.animateTo(1.18f, tween(130))
+            if (motion) heartScale.animateTo(1f, tween(190)) else heartScale.snapTo(1f)
         }
         if (showLyrics) ModalBottomSheet(onDismissRequest = { showLyrics = false }, containerColor = panel) {
             Text(l("Lyrics"), fontFamily = headingFont, color = white, fontSize = 28.sp, modifier = Modifier.padding(horizontal = 22.dp))
@@ -1035,27 +1067,11 @@ class MainActivity : ComponentActivity() {
             LyricsPanel(track, clock, onSeek, Modifier.fillMaxWidth().fillMaxHeight(.85f))
         }
         BoxWithConstraints(modifier.fillMaxSize().background(ink)) {
-            val artSize = minOf(maxWidth - 48.dp, maxHeight * .35f)
-            val backgroundColor = ink
-            val imageLoader = remember(context) { Coil.imageLoader(context) }
-            var artworkColor by remember { mutableStateOf(backgroundColor) }
-            LaunchedEffect(track?.artUri, backgroundColor) {
-                artworkColor = withContext(Dispatchers.IO) {
-                    runCatching {
-                        val uri = track?.artUri ?: return@runCatching backgroundColor
-                        val result = imageLoader.execute(ImageRequest.Builder(context).data(uri).size(48, 48).allowHardware(false).build())
-                        val bitmap = result.drawable?.toBitmap() ?: return@runCatching backgroundColor
-                        Color(Palette.from(bitmap).generate().getDominantColor(backgroundColor.toArgb()))
-                    }.getOrDefault(backgroundColor)
-                }
-            }
-            val animatedArtworkColor by animateColorAsState(artworkColor, tween(350), label = "artwork color")
-            // Palette gradient is cached per artwork; no full-screen GPU blur pass.
-            Box(Modifier.fillMaxSize().drawBehind {
-                drawRect(Brush.verticalGradient(listOf(backgroundColor.copy(alpha = .65f),
-                    animatedArtworkColor.copy(alpha = .22f), backgroundColor, backgroundColor)))
-            })
-            Column(Modifier.fillMaxSize().pointerInput(onBack) {
+            val artSize = minOf(maxWidth, maxHeight * if (book == null) .46f else .32f)
+            Column(Modifier.fillMaxSize().navigationBarsPadding()
+                .then(if (book == null) Modifier.verticalScroll(rememberScrollState()) else Modifier)
+                .pointerInput(onBack, book != null) {
+                if (book == null) return@pointerInput
                 var dy = 0f
                 detectVerticalDragGestures(onVerticalDrag = { change, amount -> change.consume(); dy += amount }, onDragEnd = {
                     if (dy > 100f) { view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS); onBack() }; dy = 0f
@@ -1069,21 +1085,24 @@ class MainActivity : ComponentActivity() {
                     } else IconButton(onClick = onOutput) { Icon(Icons.Default.Cast, l("Output device"), tint = white, modifier = Modifier.size(22.dp)) }
                     IconButton(onClick = onEqualizer) { Icon(Icons.Default.Equalizer, l("Equalizer"), tint = white) }
                 }
-                Box(Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 16.dp), contentAlignment = Alignment.Center) {
+                Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                     AnimatedContent(targetState = track, contentKey = { it?.id to it?.artUri }, label = "album art", transitionSpec = {
-                        (fadeIn(tween(240)) togetherWith fadeOut(tween(180))).using(SizeTransform(sizeAnimationSpec = { _, _ -> tween(0) }))
+                        (fadeIn(tween(if (motion) 260 else 0)) togetherWith fadeOut(tween(if (motion) 170 else 0)))
+                            .using(SizeTransform(sizeAnimationSpec = { _, _ -> tween(0) }))
                     }) { current ->
-                        Artwork(current, (if (book != null) Modifier.width(artSize * .714f).height(artSize).then(bookPlaybackMotion(playing)) else Modifier.size(artSize)).pointerInput(current?.id, onNext, onPrevious) {
+                        Artwork(current, (if (book != null) Modifier.width(artSize * .714f).height(artSize).then(bookPlaybackMotion(playing))
+                            else Modifier.fillMaxWidth().height(artSize)).pointerInput(current?.id, onNext, onPrevious) {
                             var dx = 0f
                             detectHorizontalDragGestures(onHorizontalDrag = { change, amount -> change.consume(); dx += amount }, onDragEnd = {
                                 if (kotlin.math.abs(dx) > 85f) { view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK); if (dx < 0) onNext() else onPrevious() }; dx = 0f
                             })
-                        }, 7.dp)
+                        }, if (book == null) 0.dp else 8.dp)
                     }
                 }
-                Column(Modifier.padding(horizontal = 20.dp)) {
+                Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)).background(panel)
+                    .padding(horizontal = 20.dp, vertical = 10.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(if (book != null) track?.album.orEmpty() else track?.title ?: l("Nothing playing"), color = white, fontSize = if (book != null) 27.sp else 32.sp, lineHeight = 32.sp, fontFamily = headingFont,
+                        Text(if (book != null) track?.album.orEmpty() else track?.title ?: l("Nothing playing"), color = white, fontSize = if (book != null) 27.sp else 30.sp, lineHeight = 33.sp, fontFamily = headingFont, fontWeight = FontWeight.Bold,
                             maxLines = if (book != null) 2 else 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).clickable(onClick = onAlbumTrack))
                         IconButton(onClick = {
                             val id = track?.id?.toString() ?: return@IconButton
@@ -1097,16 +1116,17 @@ class MainActivity : ComponentActivity() {
                     if (track != null) Text(if (book != null) chapterLabel(track, book.chapters.indexOfFirst { it.id == track.id }) else track.album.ifBlank { l("Unknown album") },
                         color = muted, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.fillMaxWidth().clickable(onClick = onAlbumTrack).padding(vertical = 5.dp))
-                    GlassSeekBar(clock, track?.id ?: 0, track != null, onSeek, if (book != null) bookAccent else accent)
-                    Row(Modifier.fillMaxWidth().height(92.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    PlaybackSeekBar(clock, track?.id ?: 0, track != null, onSeek, accent)
+                    Row(Modifier.fillMaxWidth().height(76.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                         if (book != null) IconButton(onClick = { onSeek((clock.position - 30000).coerceAtLeast(0)) }) {
                             Icon(Icons.Default.Replay30, l("Back 30 seconds"), tint = bookAccent, modifier = Modifier.size(26.dp))
                         } else IconButton(onClick = onShuffle) { Icon(Icons.Default.Shuffle, l("Shuffle"), tint = if (shuffled) accent else white, modifier = Modifier.size(23.dp)) }
                         IconButton(onClick = onPrevious) { Icon(Icons.Default.SkipPrevious, l("Previous"), tint = white, modifier = Modifier.size(32.dp)) }
-                        FilledIconButton(onClick = onPlay, modifier = Modifier.size(76.dp).semantics { contentDescription = transportLabel }, enabled = track != null,
-                            colors = IconButtonDefaults.filledIconButtonColors(containerColor = if (book != null) bookAccent else accent,
-                                contentColor = if (book != null) Color(0xFF241B13) else MaterialTheme.colorScheme.onPrimary)) {
-                            PlayPauseGlyph(playRequested, if (book != null) Color(0xFF241B13) else MaterialTheme.colorScheme.onPrimary, Modifier.size(33.dp).clearAndSetSemantics {})
+                        FilledIconButton(onClick = onPlay, modifier = Modifier.size(64.dp).semantics { contentDescription = transportLabel }, enabled = track != null,
+                            shape = RoundedCornerShape(20.dp),
+                            colors = IconButtonDefaults.filledIconButtonColors(containerColor = accent,
+                                contentColor = MaterialTheme.colorScheme.onPrimary)) {
+                            PlayPauseGlyph(playRequested, MaterialTheme.colorScheme.onPrimary, Modifier.size(33.dp).clearAndSetSemantics {})
                         }
                         IconButton(onClick = onNext) { Icon(Icons.Default.SkipNext, l("Next"), tint = white, modifier = Modifier.size(32.dp)) }
                         if (book != null) IconButton(onClick = { onSeek((clock.position + 30000).coerceAtMost(clock.duration.coerceAtLeast(0))) }) {
@@ -1114,20 +1134,18 @@ class MainActivity : ComponentActivity() {
                         } else IconButton(onClick = onRepeat) { Icon(if (repeatMode == Player.REPEAT_MODE_ONE) Icons.Default.RepeatOne else Icons.Default.Repeat,
                             l("Repeat"), tint = if (repeatMode != Player.REPEAT_MODE_OFF) accent else white, modifier = Modifier.size(23.dp)) }
                     }
+                    if (book == null) Row(Modifier.fillMaxWidth().padding(top = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        OutlinedButton(onClick = onQueue, modifier = Modifier.weight(1f)) {
+                            Text(l("Queue"), color = white)
+                        }
+                        OutlinedButton(onClick = { showLyrics = true }, modifier = Modifier.weight(1f), enabled = track != null) {
+                            Text(l("Lyrics"), color = if (track != null) white else muted)
+                        }
+                    }
                 }
                 if (book != null) BookListeningPanel(book, track, clock, bookBookmarks,
                     sleepState, { showSleepTimer = true }, onAlbumTrack, Modifier.weight(1f).fillMaxWidth())
-                else Column(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 8.dp).clip(RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp)).background(panel)) {
-                    Box(Modifier.fillMaxWidth().height(18.dp).clickable { showLyrics = true }, contentAlignment = Alignment.Center) {
-                        Box(Modifier.width(34.dp).height(4.dp).clip(RoundedCornerShape(50)).background(muted.copy(alpha = .6f)))
-                    }
-                    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text(l("Lyrics"), color = white, fontFamily = headingFont, fontSize = 20.sp, modifier = Modifier.weight(1f).clickable { showLyrics = true })
-                        IconButton(onClick = onEqualizer, modifier = Modifier.size(32.dp)) { Icon(Icons.Default.Equalizer, l("Equalizer"), tint = muted, modifier = Modifier.size(19.dp)) }
-                        IconButton(onClick = { showLyrics = true }, modifier = Modifier.size(32.dp)) { Icon(Icons.Default.OpenInFull, l("Lyrics"), tint = muted, modifier = Modifier.size(17.dp)) }
-                    }
-                    LyricsPanel(track, clock, onSeek, Modifier.weight(1f).fillMaxWidth(), preview = true)
-                }
             }
         }
     }
@@ -1183,6 +1201,7 @@ class MainActivity : ComponentActivity() {
         onStats: () -> Unit,
         modifier: Modifier = Modifier) {
         val playbackPrefs = remember { getSharedPreferences("playback", MODE_PRIVATE) }
+        val musicFolder by remember { musicFolderSettings.changes }.collectAsStateWithLifecycle(musicFolderSettings.read())
         var crossfade by remember { mutableFloatStateOf(playbackPrefs.getInt("crossfade", 0).toFloat()) }
         var timerMinutes by remember { mutableFloatStateOf(0f) }
         var selectedLanguage by remember { mutableStateOf(AppLanguage.selected(this)) }
@@ -1198,6 +1217,17 @@ class MainActivity : ComponentActivity() {
                     }
                 }
                 item { OutlinedButton(onClick = { requestOrScan(true) }, modifier = Modifier.fillMaxWidth()) { Text(l("Rescan library")) } }
+                item {
+                    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(panel).padding(16.dp)) {
+                        Text(l("Music folder"), color = white, fontSize = 21.sp)
+                        Text(musicFolder.folder?.label ?: l("No folder selected"), color = muted)
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Text(l("Only from selected folder"), Modifier.weight(1f), color = white)
+                            Switch(musicFolder.enabled, musicFolderSettings::enable, enabled = musicFolder.folder != null)
+                        }
+                        OutlinedButton(onClick = { chooseMusicFolder.launch(null) }) { Text(l("Choose folder")) }
+                    }
+                }
 
                 item {
                     Text(l("Language"), color = white, fontSize = 25.sp, fontWeight = FontWeight.Bold)

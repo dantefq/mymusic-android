@@ -3,9 +3,6 @@ package com.example.mymusic
 import android.content.Context
 import android.content.SharedPreferences
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
@@ -26,7 +23,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
@@ -146,11 +142,4 @@ data class SleepTimerState(val deadline: Long = 0, val chapterId: Long = 0, val 
     ms >= 3600000 -> stringResource(R.string.book_hours_minutes, ms / 3600000, ms / 60000 % 60)
     ms < 60000 -> formatTime(ms)
     else -> stringResource(R.string.book_minutes, (ms + 59999) / 60000)
-}
-
-/** Only visible content enters; no permanent animation loop or offscreen work. */
-@Composable internal fun EntryReveal(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
-    val value = remember { Animatable(0f) }
-    LaunchedEffect(Unit) { value.animateTo(1f, tween(320, easing = FastOutSlowInEasing)) }
-    Box(modifier.graphicsLayer { alpha = value.value; translationY = (1f - value.value) * 14.dp.toPx() }) { content() }
 }

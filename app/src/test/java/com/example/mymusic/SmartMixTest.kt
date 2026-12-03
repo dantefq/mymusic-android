@@ -87,4 +87,19 @@ class SmartMixTest {
         assertEquals(24, result.tracks.size); assertEquals(24, result.tracks.distinctBy { it.id }.size)
         assertTrue(result.rotation.recent.size <= 80)
     }
+    @Test fun playbackRotationWaitsForPendingTracksBeforeStartingAnotherRound() {
+        val tracks = library(1000)
+        val state = MixRotation(used = (1L..997L).toSet())
+        val pending = setOf(998L, 999L)
+        val tail = selectSmartMix(tracks, emptyList(), rotation = state, blocked = pending,
+            seed = 7, now = now, stopAtRotationBoundary = true)
+        assertEquals(listOf(1000L), tail.tracks.map { it.id })
+        assertTrue(selectSmartMix(tracks, emptyList(), rotation = tail.rotation, blocked = pending,
+            now = now, stopAtRotationBoundary = true).tracks.isEmpty())
+        val exhausted = tail.rotation.copy(used = tail.rotation.used + pending)
+        val next = selectSmartMix(tracks, emptyList(), rotation = exhausted, blocked = pending,
+            now = now, stopAtRotationBoundary = true)
+        assertEquals(24, next.tracks.size)
+        assertTrue(next.tracks.none { it.id in pending })
+    }
 }

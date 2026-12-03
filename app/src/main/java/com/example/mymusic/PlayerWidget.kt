@@ -56,16 +56,10 @@ class PlayerWidget : AppWidgetProvider() {
                                 }, androidx.core.content.ContextCompat.getMainExecutor(context))
                             }
                             val before = updates.value
-                            val current = latest?.takeIf { it.mediaId == player.currentMediaItem?.mediaId }
                             val toggleTarget = if (intent.action == ACTION_TOGGLE && player.mediaItemCount > 0)
-                                !(current?.requested ?: widgetRequestsPause(player.playWhenReady, player.playbackState, true)) else null
+                                !player.shouldShowPause() else null
                             when (intent.action) {
-                                ACTION_TOGGLE -> if (toggleTarget == false) player.pause()
-                                    else if (player.mediaItemCount > 0) {
-                                        if (player.playbackState == Player.STATE_ENDED) player.seekToDefaultPosition()
-                                        if (player.playbackState == Player.STATE_IDLE) player.prepare()
-                                        player.play()
-                                    }
+                                ACTION_TOGGLE -> player.togglePlayback()
                                 ACTION_NEXT -> if (player.hasNextMediaItem()) player.seekToNextMediaItem()
                                 ACTION_PREVIOUS -> if (player.mediaItemCount > 0) player.seekToPrevious()
                             }

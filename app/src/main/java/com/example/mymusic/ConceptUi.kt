@@ -57,7 +57,7 @@ import coil.request.ImageRequest
     ClickableText(credits, modifier.semantics {
         customActions = names.map { name -> CustomAccessibilityAction(name) { onArtist(name); true } }
     }, style = MaterialTheme.typography.bodySmall.merge(TextStyle(fontSize = size.sp, color = color)),
-        maxLines = 1, overflow = TextOverflow.Ellipsis, onClick = { offset ->
+        onClick = { offset ->
             credits.getStringAnnotations("artist", offset, offset).firstOrNull()?.let { onArtist(it.item) }
         })
 }
@@ -127,8 +127,9 @@ import coil.request.ImageRequest
         }
         if (track?.artUri != null) {
             val context = LocalContext.current
-            val request = remember(context, track.artUri) {
-                ImageRequest.Builder(context).data(track.artUri).crossfade(160).build()
+            val motion = LocalVisualMotion.current
+            val request = remember(context, track.artUri, motion) {
+                ImageRequest.Builder(context).data(track.artUri).crossfade(if (motion) 160 else 0).build()
             }
             AsyncImage(request, contentDescription = l("Album artwork"), contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(), onSuccess = { loaded = true }, onError = { loaded = false })

@@ -38,13 +38,18 @@ class PlaybackService : MediaSessionService() {
     private var sessionId = C.AUDIO_SESSION_ID_UNSET
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private var crossfadeJob: Job? = null
+    private val smartMix by lazy { SmartMixStore(this) }
+    private val musicFolderSettings by lazy { MusicFolderSettings(this) }
     private val snapshot by lazy { PlaybackSnapshot(this) }
     private val bookmarks by lazy { BookBookmarks(this) }
+    private val bookArchive by lazy { BookArchive(this) }
     private var restoring = true
     private val metadata by lazy { Metadata(this, MusicDb.get(this).tracks()) }
 
     override fun onCreate() {
         super.onCreate()
+        val prefs = getSharedPreferences("playback", MODE_PRIVATE)
+        var recordedCurrentItem = false
         player = ExoPlayer.Builder(this).build().apply {
             setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA)
                 .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(), true)
@@ -52,8 +57,28 @@ class PlaybackService : MediaSessionService() {
             setWakeMode(C.WAKE_MODE_LOCAL)
             addListener(object : Player.Listener {
                 override fun onEvents(player: Player, events: Player.Events) {
+                    if (events.contains(Player.EVENT_MEDIA_ITEM_TRANSITION)) recordedCurrentItem = false
+                    val item = player.currentMediaItem
+                    if (!restoring && player.isPlaying && !recordedCurrentItem) {
+                        item?.mediaId?.toLongOrNull()?.let { id ->
+                            recordedCurrentItem = true
+                            val inSmartMix = prefs.getString("queue_mode", "off") == "smart" &&
+                                item.mediaMetadata.extras?.getString(BOOK_KEY) == null
+                            val startedAt = System.currentTimeMillis()
+                            scope.launch(Dispatchers.IO) {
+                                if (inSmartMix) smartMix.recordPlayback(id)
+                                MusicDb.get(this@PlaybackService).plays().put(PlayEvent(trackId = id, playedAt = startedAt))
+                            }
+                        }
+                    }
+                    if (!player.isPlaying || events.contains(Player.EVENT_POSITION_DISCONTINUITY) ||
+                        events.contains(Player.EVENT_MEDIA_ITEM_TRANSITION) ||
+                        events.contains(Player.EVENT_TIMELINE_CHANGED)) crossfadeJob?.cancel()
                     if (!restoring) {
                         bookmarks.save(player)
+                        if (events.contains(Player.EVENT_PLAYBACK_STATE_CHANGED) && player.playbackState == Player.STATE_ENDED) {
+                            archiveFinishedBook(player.currentMediaItem)
+                        }
                         if (player.playbackState == Player.STATE_ENDED) finishChapterTimer(player.currentMediaItem)
                         if (events.contains(Player.EVENT_TIMELINE_CHANGED)) snapshot.saveQueue(player)
                         else if (events.contains(Player.EVENT_POSITION_DISCONTINUITY) ||
@@ -65,7 +90,8 @@ class PlaybackService : MediaSessionService() {
                         events.contains(Player.EVENT_IS_PLAYING_CHANGED) || events.contains(Player.EVENT_PLAY_WHEN_READY_CHANGED) ||
                         events.contains(Player.EVENT_MEDIA_METADATA_CHANGED) || events.contains(Player.EVENT_TIMELINE_CHANGED) ||
                         events.contains(Player.EVENT_POSITION_DISCONTINUITY) || events.contains(Player.EVENT_PLAYBACK_STATE_CHANGED) ||
-                        events.contains(Player.EVENT_AVAILABLE_COMMANDS_CHANGED) || events.contains(Player.EVENT_PLAYBACK_PARAMETERS_CHANGED))) {
+                        events.contains(Player.EVENT_AVAILABLE_COMMANDS_CHANGED) || events.contains(Player.EVENT_PLAYBACK_PARAMETERS_CHANGED) ||
+                        events.contains(Player.EVENT_PLAYBACK_SUPPRESSION_REASON_CHANGED))) {
                         PlayerWidget.update(this@PlaybackService, player)
                     }
                 }
@@ -73,6 +99,7 @@ class PlaybackService : MediaSessionService() {
                     if (restoring) return
                     if (reason == Player.DISCONTINUITY_REASON_AUTO_TRANSITION) {
                         bookmarks.markCompleted(oldPosition.mediaItem)
+                        archiveFinishedBook(oldPosition.mediaItem)
                         finishChapterTimer(oldPosition.mediaItem)
                     } else if (oldPosition.mediaItem?.mediaId != newPosition.mediaItem?.mediaId) {
                         val prefs = getSharedPreferences("playback", MODE_PRIVATE)
@@ -83,16 +110,9 @@ class PlaybackService : MediaSessionService() {
                     bookmarks.save(newPosition.mediaItem, newPosition.positionMs)
                 }
                 override fun onMediaItemTransition(mediaItem: androidx.media3.common.MediaItem?, reason: Int) {
-                    if (mediaItem?.mediaMetadata?.extras?.getString(BOOK_KEY) != null) {
-                        crossfadeJob?.cancel()
-                        player.volume = 1f
-                        overlapPlayer.stop()
-                    }
                     if (restoring) return
                     val id = mediaItem?.mediaId?.toLongOrNull() ?: return
                     scope.launch(Dispatchers.IO) {
-                        MusicDb.get(this@PlaybackService).plays().put(PlayEvent(trackId = id,
-                            playedAt = System.currentTimeMillis()))
                         runCatching { metadata.fetchLyrics(id) }
                     }
                 }
@@ -120,7 +140,6 @@ class PlaybackService : MediaSessionService() {
         notificationProvider.setSmallIcon(R.drawable.notification_icon)
         setMediaNotificationProvider(notificationProvider)
         scope.launch {
-            val prefs = getSharedPreferences("playback", MODE_PRIVATE)
             var emptySmartQueue = emptyList<String>()
             var emptyRetryAt = 0L
             var widgetTick = 0L
@@ -143,13 +162,16 @@ class PlaybackService : MediaSessionService() {
                     val currentId = player.currentMediaItem?.mediaId
                     val queueIds = (player.currentMediaItemIndex until player.mediaItemCount).map { player.getMediaItemAt(it).mediaId }
                     val queueCount = player.mediaItemCount
-                    val skipRefill = queueMode == "smart" && queueIds == emptySmartQueue && SystemClock.elapsedRealtime() < emptyRetryAt
+                    val folder = musicFolderSettings.read().active
+                    val skipRefill = queueMode == "smart" && player.playbackState != Player.STATE_ENDED &&
+                        queueIds == emptySmartQueue && SystemClock.elapsedRealtime() < emptyRetryAt
                     val next = if (skipRefill) emptyList() else withContext(Dispatchers.IO) {
                         val db = MusicDb.get(this@PlaybackService)
-                        val tracks = db.tracks().all().filterNot { it.isAudiobook }
+                        val allowed = folder?.mediaIds(this@PlaybackService)
+                        val tracks = db.tracks().all().filter { !it.isAudiobook && (allowed == null || it.id in allowed) }
                         if (queueMode == "smart") {
                             val history = db.plays().since(System.currentTimeMillis() - 90L * 86400000)
-                            SmartMixStore(this@PlaybackService).next(tracks, history, favoriteTrackIds(this@PlaybackService),
+                            smartMix.next(tracks, history, favoriteTrackIds(this@PlaybackService),
                                 blocked = queueIds.mapNotNull(String::toLongOrNull).toSet())
                         } else randomContinuation(tracks, currentId?.toLongOrNull())
                     }
@@ -157,14 +179,21 @@ class PlaybackService : MediaSessionService() {
                         emptySmartQueue = if (next.isEmpty()) queueIds else emptyList()
                         emptyRetryAt = SystemClock.elapsedRealtime() + 30000L
                     }
-                    if (next.isNotEmpty() && prefs.getString("queue_mode", "off") == queueMode && player.currentMediaItem?.mediaId == currentId &&
+                    if (next.isNotEmpty() && musicFolderSettings.read().active == folder &&
+                        prefs.getString("queue_mode", "off") == queueMode && player.currentMediaItem?.mediaId == currentId &&
                         player.mediaItemCount == queueCount && queueIds == (player.currentMediaItemIndex until player.mediaItemCount).map { player.getMediaItemAt(it).mediaId }) {
-                        if (player.currentMediaItemIndex > 30) player.removeMediaItems(0, player.currentMediaItemIndex - 10)
+                        val resumeIndex = player.mediaItemCount.takeIf {
+                            player.playbackState == Player.STATE_ENDED && player.playWhenReady
+                        }
                         player.addMediaItems(next.map { track ->
                             MediaItem.Builder().setMediaId(track.id.toString()).setUri(track.uri)
                                 .setMediaMetadata(MediaMetadata.Builder().setTitle(track.title).setArtist(track.artist)
                                     .setAlbumTitle(track.album).setArtworkUri(track.artUri?.let(Uri::parse)).build()).build()
                         })
+                        resumeIndex?.let { player.seekToDefaultPosition(it) }
+                        if (player.currentMediaItemIndex > 30) {
+                            player.removeMediaItems(0, player.currentMediaItemIndex - 10)
+                        }
                     }
                 }
                 val deadline = prefs.getLong("sleep_until", 0)
@@ -185,34 +214,43 @@ class PlaybackService : MediaSessionService() {
         }
     }
 
+    private fun archiveFinishedBook(item: MediaItem?) {
+        if (item?.mediaMetadata?.extras?.getBoolean(BOOK_LAST_CHAPTER) == true) {
+            scope.launch { bookArchive.record(item) }
+        }
+    }
+
     private suspend fun crossfade(duration: Long) {
-        val index = player.currentMediaItemIndex
-        val next = runCatching { player.getMediaItemAt(index + 1) }.getOrNull() ?: return
+        val index = player.nextMediaItemIndex
+        if (index == C.INDEX_UNSET) return
+        val next = player.getMediaItemAt(index)
         val fadeDuration = (player.duration - player.currentPosition).coerceIn(1L, duration)
         overlapPlayer.setMediaItem(next)
         overlapPlayer.volume = 0f
         overlapPlayer.prepare()
         overlapPlayer.play()
-        val start = SystemClock.elapsedRealtime()
-        while (player.isPlaying && player.currentMediaItemIndex == index) {
-            val ratio = ((SystemClock.elapsedRealtime() - start).toFloat() / fadeDuration).coerceIn(0f, 1f)
-            player.volume = 1f - ratio
-            overlapPlayer.volume = ratio
-            if (ratio >= 1f) break
-            delay(40)
+        try {
+            while (player.isPlaying) {
+                if (overlapPlayer.playerError != null) return
+                if (overlapPlayer.isPlaying) {
+                    val position = overlapPlayer.currentPosition
+                    val remaining = player.duration - player.currentPosition
+                    val ratio = (position.toFloat() / fadeDuration).coerceIn(0f, 1f)
+                    player.volume = 1f - ratio
+                    overlapPlayer.volume = ratio
+                    if (remaining <= 80L || ratio >= 1f) {
+                        player.seekTo(index, position)
+                        return
+                    }
+                }
+                delay(40)
+            }
+        } finally {
+            if (!restoring) {
+                player.volume = 1f
+                overlapPlayer.stop()
+            }
         }
-        if (player.isPlaying && player.currentMediaItemIndex == index) {
-            val handoff = overlapPlayer.currentPosition.coerceAtLeast(0)
-            player.volume = 0f
-            player.seekToNextMediaItem()
-            player.seekTo(handoff)
-            var attempts = 0
-            while (player.playbackState != Player.STATE_READY && attempts++ < 30) delay(20)
-        } else if (player.currentMediaItemIndex == index + 1 && player.isPlaying) {
-            player.seekTo(overlapPlayer.currentPosition.coerceAtLeast(0))
-        }
-        player.volume = 1f
-        overlapPlayer.stop()
     }
 
     private fun finishChapterTimer(item: MediaItem?) {

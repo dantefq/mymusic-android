@@ -71,40 +71,6 @@ import org.json.JSONObject
     }
 }
 
-@Composable fun GenresScreen(tracks: List<Track>, onPlay: (List<Track>, Track) -> Unit,
-    onFetch: () -> Unit,
-    modifier: Modifier = Modifier) {
-    var chosen by remember { mutableStateOf<String?>(null) }
-    val grouped = tracks.groupBy { it.genre.ifBlank { "Other" } }
-    LazyColumn(modifier.fillMaxSize()) {
-        item {
-            CollectionHeader(chosen?.takeUnless { it == "Other" } ?: l(chosen ?: "Genres"),
-                if (chosen == null) l("Explore your library by sound")
-                else stringResource(R.string.songs_count, grouped[chosen]?.size ?: 0))
-            if (chosen == null) TextButton(onClick = onFetch, modifier = Modifier.padding(start = 16.dp)) {
-                Text(l("Fetch genres"))
-            }
-            if (chosen != null) TextButton(onClick = { chosen = null }, modifier = Modifier.padding(start = 16.dp)) {
-                Text(l("All genres"))
-            }
-        }
-        if (chosen == null) {
-            items(grouped.entries.sortedBy { it.key }) { entry ->
-                Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 5.dp)
-                    .clip(RoundedCornerShape(16.dp)).background(panel)
-                    .clickable { chosen = entry.key }.padding(20.dp)) {
-                    Text(if (entry.key == "Other") l("Other") else entry.key.replaceFirstChar { it.uppercase() }, color = white,
-                        fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-                    Text("${entry.value.size}", color = accent)
-                }
-            }
-        } else {
-            val list = grouped[chosen].orEmpty()
-            items(list, key = { it.id }) { track -> CollectionTrack(track, { onPlay(list, track) }) }
-        }
-    }
-}
-
 @Composable fun PlaylistsScreen(db: MusicDb, tracks: List<Track>, onPlay: (List<Track>, Track) -> Unit,
     modifier: Modifier = Modifier) {
     val context = LocalContext.current

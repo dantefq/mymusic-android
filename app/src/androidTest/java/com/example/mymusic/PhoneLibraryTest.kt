@@ -95,7 +95,7 @@ class PhoneLibraryTest {
             Thread.sleep(1000)
             assertMotion("Book cover must stop on pause", bookBounds, false)
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
-            tapText(context.localized("Library"))
+            tapText(context.localized("Music"))
             waitFor("Music hero must be visible") { descriptions(context.localized("Record player")).isNotEmpty() }
             val music = tracks.first { !it.isAudiobook && it.folderPath.startsWith("Music/") && it.durationMs > 30000 }
             playedIds += music.id

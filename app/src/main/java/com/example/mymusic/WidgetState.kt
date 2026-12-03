@@ -18,13 +18,28 @@ data class WidgetState(
     val clockRuns: Boolean get() = requested && advancing && speed == 1f && hasItem
 }
 
-internal fun widgetRequestsPause(playWhenReady: Boolean, playbackState: Int, hasItem: Boolean): Boolean =
-    hasItem && playWhenReady && playbackState != Player.STATE_ENDED
+internal fun widgetRequestsPause(
+    playWhenReady: Boolean, playbackState: Int, hasItem: Boolean,
+    suppressionReason: Int = Player.PLAYBACK_SUPPRESSION_REASON_NONE
+): Boolean = hasItem && playWhenReady && suppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE &&
+    (playbackState == Player.STATE_READY || playbackState == Player.STATE_BUFFERING)
+
+internal fun Player.shouldShowPause(): Boolean =
+    widgetRequestsPause(playWhenReady, playbackState, currentMediaItem != null, playbackSuppressionReason)
+
+internal fun Player.togglePlayback() {
+    if (currentMediaItem == null) return
+    if (shouldShowPause()) pause() else {
+        if (playbackState == Player.STATE_ENDED) seekToDefaultPosition()
+        if (playbackState == Player.STATE_IDLE) prepare()
+        play()
+    }
+}
 
 internal fun captureWidgetState(player: Player): WidgetState {
     val item = player.currentMediaItem ?: return WidgetState()
     return WidgetState(item.mediaId, item.mediaMetadata.title?.toString().orEmpty(), item.mediaMetadata.artist?.toString().orEmpty(),
-        item.mediaMetadata.artworkUri?.toString(), widgetRequestsPause(player.playWhenReady, player.playbackState, true),
+        item.mediaMetadata.artworkUri?.toString(), player.shouldShowPause(),
         player.currentPosition.coerceAtLeast(0), player.duration.takeIf { it != C.TIME_UNSET && it > 0 } ?: 0,
         player.isCommandAvailable(Player.COMMAND_SEEK_TO_PREVIOUS), player.hasNextMediaItem() && player.isCommandAvailable(Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM),
         item.mediaMetadata.extras?.getString(BOOK_KEY) != null, player.playbackParameters.speed, SystemClock.elapsedRealtime(), player.isPlaying)

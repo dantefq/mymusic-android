@@ -31,35 +31,18 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 @Composable internal fun RootNavigationBar(page: String, onDestination: (String) -> Unit) {
+    val selectedColor = readableAccent
     Row(Modifier.fillMaxWidth().background(ink).navigationBarsPadding().height(64.dp), verticalAlignment = Alignment.CenterVertically) {
-        listOf(Triple("library", Icons.Default.MusicNote, l("Library")),
+        listOf(Triple("library", Icons.Default.MusicNote, l("Music")),
             Triple("playlists", Icons.Default.QueueMusic, l("Playlists")),
-            Triple("audiobooks", Icons.Default.Headphones, l("Audiobooks"))).forEach { (destination, icon, label) ->
+            Triple("audiobooks", Icons.Default.MenuBook, l("Audiobooks"))).forEach { (destination, icon, label) ->
+            val selected = page == destination
+            val color = if (selected) selectedColor else muted
             Column(Modifier.weight(1f).fillMaxHeight().clickable { onDestination(destination) },
                 horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-                Icon(icon, label, tint = if (page == destination) accent else muted, modifier = Modifier.size(25.dp))
+                Icon(icon, null, tint = color, modifier = Modifier.size(25.dp))
                 Spacer(Modifier.height(4.dp))
-                Text(label, color = if (page == destination) accent else muted, fontSize = 11.sp)
-            }
-        }
-    }
-}
-
-@Composable internal fun LibraryShortcuts(likedCount: Int, onLiked: () -> Unit, onStats: () -> Unit) {
-    Row(Modifier.fillMaxWidth().padding(vertical = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        listOf(Triple(Icons.Default.Favorite, l("Liked tracks"), onLiked),
-            Triple(Icons.Default.Insights, l("Statistics"), onStats)).forEachIndexed { index, (icon, title, action) ->
-            Column(Modifier.weight(1f).clip(RoundedCornerShape(22.dp)).background(raised)
-                .clickable(onClick = action).padding(18.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(icon, null, tint = if (index == 0) androidx.compose.ui.graphics.Color(0xFFFFA6B7) else accent, modifier = Modifier.size(26.dp))
-                    Spacer(Modifier.weight(1f))
-                    Icon(Icons.Default.NorthEast, null, tint = muted, modifier = Modifier.size(18.dp))
-                }
-                Spacer(Modifier.height(16.dp))
-                Text(title, color = white, fontFamily = headingFont, fontSize = 19.sp, lineHeight = 25.sp, minLines = 2, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                Spacer(Modifier.height(5.dp))
-                Text(if (index == 0) stringResource(R.string.mix_saved_count, likedCount) else l("Your music in numbers"), color = muted, fontSize = 11.sp)
+                Text(label, color = color, fontSize = 11.sp)
             }
         }
     }

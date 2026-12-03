@@ -10,6 +10,9 @@ class WidgetStateTest {
         assertTrue(widgetRequestsPause(true, Player.STATE_READY, true))
         assertFalse(widgetRequestsPause(false, Player.STATE_READY, true))
         assertFalse(widgetRequestsPause(true, Player.STATE_ENDED, true))
+        assertFalse(widgetRequestsPause(true, Player.STATE_IDLE, true))
+        assertFalse(widgetRequestsPause(true, Player.STATE_READY, true,
+            Player.PLAYBACK_SUPPRESSION_REASON_TRANSIENT_AUDIO_FOCUS_LOSS))
         assertFalse(widgetRequestsPause(true, Player.STATE_READY, false))
     }
     @Test fun progressIsBoundedForUnknownAndChangedDurations() {

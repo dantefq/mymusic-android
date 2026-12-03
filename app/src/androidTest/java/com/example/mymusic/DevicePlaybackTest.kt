@@ -66,7 +66,7 @@ class DevicePlaybackTest {
                 context.contentResolver.openOutputStream(uri)!!.use { it.write(bytes) }
                 context.contentResolver.update(uri, ContentValues().apply { put(MediaStore.Audio.Media.IS_PENDING, 0) }, null, null)
                 val id = uri.lastPathSegment!!.toLong().also { ids.add(it) }
-                Track(id, uri.toString(), "QA Sync ${index + 1}", "QA Artist A; QA Artist B", "QA Album", 30_000, "audio/wav",
+                Track(id, uri.toString(), "QA Sync ${index + 1}", "QA Artist A, QA Artist B", "QA Album", 30_000, "audio/wav",
                     lyrics = "[00:00.00]QA intro\n[00:01.00]QA one second\n[00:03.00]QA three seconds\n[00:05.00]QA five seconds\n[00:10.00]QA ten seconds\n[00:20.00]QA twenty seconds", addedAt = stamp)
             }
             db.tracks().putAll(fixtureTracks)
@@ -90,9 +90,20 @@ class DevicePlaybackTest {
                     .setMediaMetadata(MediaMetadata.Builder().setTitle("QA Sync 1").setArtist("QA Artist A; QA Artist B").setAlbumTitle("QA Album").build()).build())
                 controller.prepare()
             }
-            Thread.sleep(1000)
+            val readyDeadline = SystemClock.uptimeMillis() + 12000
+            var seekReady = false
+            while (!seekReady && SystemClock.uptimeMillis() < readyDeadline) {
+                instrumentation.runOnMainSync { seekReady = clock != null && controller.playbackState == Player.STATE_READY }
+                if (!seekReady) Thread.sleep(80)
+            }
+            assertTrue("Fixture must be ready before seeking", seekReady)
             scenario.onActivity { controller.seekTo(3100); controller.pause() }
-            Thread.sleep(200)
+            val pausedDeadline = SystemClock.uptimeMillis() + 6000
+            var seekVisible = false
+            while (!seekVisible && SystemClock.uptimeMillis() < pausedDeadline) {
+                instrumentation.runOnMainSync { seekVisible = kotlin.math.abs(clock!!.position - 3100) < 150 }
+                if (!seekVisible) Thread.sleep(80)
+            }
             instrumentation.runOnMainSync {
                 assertNotNull(clock)
                 assertTrue("Paused seek must update the display immediately", kotlin.math.abs(clock!!.position - 3100) < 150)
@@ -191,8 +202,8 @@ class DevicePlaybackTest {
             }
         }
         waitFor("Library must be visible") { description(context.localized("Search")) }
-        reveal(context.localized("All Tracks"))
-        if (text(tracks[1].title).isEmpty()) tap(text(context.localized("All Tracks")).first())
+        reveal(context.localized("Tracks"))
+        tap(text(context.localized("Tracks")).first())
         reveal(tracks[1].title)
         waitFor("Expanded list must show fixture songs") { text(tracks[1].title).isNotEmpty() }
         tap(text(tracks[1].title).first())

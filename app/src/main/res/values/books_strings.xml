@@ -1,4 +1,9 @@
 <resources>
+    <string name="ui_finished_bookshelf">Finished books</string>
+    <string name="ui_finished_books_will_appear_here">Books you finish will appear here.</string>
+    <string name="ui_previous_books">Previous books</string>
+    <string name="ui_next_books">Next books</string>
+    <string name="ui_audio_removed">Audio file removed</string>
     <string name="ui_record_player">Record player</string>
     <string name="ui_sleep_timer">Sleep timer</string>
     <string name="ui_in_this_story">In this story</string>

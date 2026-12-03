@@ -17,7 +17,8 @@ data class MixSelection(val tracks: List<Track>, val rotation: MixRotation)
 fun selectSmartMix(
     tracks: List<Track>, plays: List<PlayEvent>, likes: Set<Long> = emptySet(),
     rotation: MixRotation = MixRotation(), blocked: Set<Long> = emptySet(),
-    seed: Int = Random.nextInt(), limit: Int = 24, now: Long = System.currentTimeMillis()
+    seed: Int = Random.nextInt(), limit: Int = 24, now: Long = System.currentTimeMillis(),
+    stopAtRotationBoundary: Boolean = false
 ): MixSelection {
     val music = tracks.filterNot { it.isAudiobook }.distinctBy { it.id }
     val byId = music.associateBy { it.id }
@@ -45,9 +46,10 @@ fun selectSmartMix(
     val result = mutableListOf<Track>()
     val selectedIds = mutableSetOf<Long>()
     // Each batch is unique even when it crosses a rotation boundary.
-    repeat(minOf(limit, available.size)) {
+    while (result.size < minOf(limit, available.size)) {
         var pool = available.filterNot { it.id in used || it.id in selectedIds }
         if (pool.isEmpty()) {
+            if (stopAtRotationBoundary && (result.isNotEmpty() || used.size < music.size)) break
             used.clear()
             pool = available.filterNot { it.id in selectedIds }
         }
@@ -70,18 +72,31 @@ fun selectSmartMix(
     return MixSelection(result, MixRotation(used, recent.takeLast(80)))
 }
 
-/** Shared between activity and service; commits reservations before another request can select. */
+/** Queued tracks are excluded temporarily. Only playback consumes a track in the rotation. */
 class SmartMixStore(context: Context) {
     private val prefs = context.applicationContext.getSharedPreferences("smart_mix_rotation", Context.MODE_PRIVATE)
     companion object { private val lock = Mutex() }
+
+    private fun rotation() = MixRotation(
+        prefs.getStringSet("played", emptySet()).orEmpty().mapNotNull(String::toLongOrNull).toSet(),
+        prefs.getString("played_recent", "").orEmpty().split(',').mapNotNull(String::toLongOrNull)
+    )
+
+    suspend fun recordPlayback(id: Long) = withContext(Dispatchers.IO) {
+        lock.withLock {
+            val rotation = rotation()
+            prefs.edit().putStringSet("played", (rotation.used + id).map(Long::toString).toSet())
+                .putString("played_recent", (rotation.recent + id).takeLast(80).joinToString(",")).apply()
+        }
+    }
+
     suspend fun next(tracks: List<Track>, plays: List<PlayEvent>, likes: Set<Long>, blocked: Set<Long> = emptySet(), limit: Int = 24): List<Track> = withContext(Dispatchers.Default) {
         lock.withLock {
-            val rotation = MixRotation(prefs.getStringSet("used", emptySet()).orEmpty().mapNotNull(String::toLongOrNull).toSet(),
-                prefs.getString("recent", "").orEmpty().split(',').mapNotNull(String::toLongOrNull))
-            val result = selectSmartMix(tracks, plays, likes, rotation, blocked, limit = limit)
-            withContext(Dispatchers.IO) {
-                check(prefs.edit().putStringSet("used", result.rotation.used.map { it.toString() }.toSet())
-                    .putString("recent", result.rotation.recent.joinToString(",")).commit())
+            val rotation = rotation()
+            val result = selectSmartMix(tracks, plays, likes, rotation, blocked, limit = limit,
+                stopAtRotationBoundary = true)
+            if (result.tracks.firstOrNull()?.id in rotation.used) {
+                prefs.edit().remove("played").apply()
             }
             result.tracks
         }

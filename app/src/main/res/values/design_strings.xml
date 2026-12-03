@@ -1,4 +1,15 @@
 <resources>
+    <string name="ui_music_folder">Music folder</string>
+    <string name="ui_no_folder_selected">No folder selected</string>
+    <string name="ui_only_from_selected_folder">Only from selected folder</string>
+    <string name="ui_choose_folder">Choose folder</string>
+    <string name="ui_choose_a_folder_in_device_storage">Choose a folder in device storage</string>
+    <string name="ui_music">Music</string>
+    <string name="ui_library_options">Library options</string>
+    <string name="ui_smart_mix_color">Smart Mix color</string>
+    <string name="ui_lime">Lime</string>
+    <string name="ui_decorative_animations">Decorative animations</string>
+    <string name="ui_album_columns">Album columns</string>
     <string name="ui_appearance">Appearance</string>
     <string name="ui_customize_colors_and_type">Customize colors and type</string>
     <string name="ui_accent_color">Accent color</string>

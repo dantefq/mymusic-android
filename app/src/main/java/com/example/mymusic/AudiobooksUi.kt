@@ -7,18 +7,23 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -29,7 +34,9 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -37,6 +44,8 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -55,14 +64,18 @@ private val bookGold = bookAccent
 }
 
 @Composable fun AudiobooksScreen(books: List<Audiobook>, details: Map<String, BookDetails>, artwork: Map<String, String>, bookmarks: BookBookmarks,
+    archive: BookArchive,
     selectedKey: String?, onSelect: (String?) -> Unit,
     onPlay: (Audiobook, Track, Long) -> Unit, onRefresh: suspend () -> Unit, modifier: Modifier = Modifier, inputEnabled: Boolean = true, playingId: Long? = null) {
     val saved by remember(bookmarks) { bookmarks.changes }.collectAsStateWithLifecycle(emptyMap())
+    val finished by remember(archive) { archive.changes }.collectAsStateWithLifecycle(emptyList())
     val selected = books.firstOrNull { it.key == selectedKey }
     var query by remember { mutableStateOf("") }
+    var searchOpen by remember { mutableStateOf(false) }
     var refreshing by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     BackHandler(selected != null && inputEnabled) { onSelect(null) }
+    BackHandler(selected == null && searchOpen && inputEnabled) { searchOpen = false; query = "" }
     val continueBook: (Audiobook) -> Unit = { book ->
         val resume = bookResume(book, bookmarks.get(book.key))
         onPlay(book, resume.track, resume.positionMs)
@@ -148,48 +161,66 @@ private val bookGold = bookAccent
                 }
             }
         } else {
-            val visible = books.filter { book ->
+            val visible = remember(books, details, query) { books.filter { book ->
                 val info = details[book.key]
                 query.isBlank() || listOf(book.title, book.author, info?.title.orEmpty(), info?.author.orEmpty()).any { it.contains(query, true) }
+            } }
+            val recent = remember(books, saved) { books.asSequence().filter { saved[it.key]?.completed == false }
+                .maxByOrNull { saved[it.key]?.updatedAt ?: 0 } }
+            val localKeys = remember(books) { books.mapTo(hashSetOf()) { it.key } }
+            val archiveMatches = remember(finished, query) {
+                finished.filter { query.isBlank() || it.title.contains(query, true) || it.author.contains(query, true) }
             }
-            val recent = books.filter { saved[it.key]?.completed == false }.maxByOrNull { saved[it.key]?.updatedAt ?: 0 }
             LazyColumn(contentPadding = PaddingValues(bottom = 24.dp)) {
                 item("shelf_header") {
-                    Column(Modifier.fillMaxWidth().background(Brush.verticalGradient(listOf(bookGold.copy(alpha = .13f), Color.Transparent)))
-                        .padding(horizontal = 24.dp, vertical = 24.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            StoryMotion(playingId != null, Modifier.size(32.dp))
-                            Spacer(Modifier.width(10.dp)); Text(l("Stories worth staying for"), color = bookGold, fontSize = 10.sp, letterSpacing = 1.sp,
-                                modifier = Modifier.weight(1f))
+                    Column(Modifier.fillMaxWidth().padding(start = 20.dp, end = 12.dp)) {
+                        Row(Modifier.heightIn(min = 60.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text(l("Audiobooks"), color = white, fontFamily = headingFont, fontWeight = FontWeight.Bold,
+                                fontSize = 29.sp, modifier = Modifier.weight(1f))
+                            IconButton(onClick = { searchOpen = !searchOpen; if (!searchOpen) query = "" }) {
+                                Icon(Icons.Default.Search, l("Search books and authors"), tint = white)
+                            }
                             IconButton(onClick = {
                                 if (!refreshing) scope.launch { refreshing = true; try { onRefresh() } finally { refreshing = false } }
                             }, enabled = !refreshing) {
-                                if (refreshing) CircularProgressIndicator(Modifier.size(18.dp), color = bookGold, strokeWidth = 2.dp)
-                                else Icon(Icons.Default.Refresh, l("Refresh book information"), tint = bookGold)
+                                if (refreshing) CircularProgressIndicator(Modifier.size(18.dp), color = accent, strokeWidth = 2.dp)
+                                else Icon(Icons.Default.Refresh, l("Refresh book information"), tint = white)
                             }
                         }
-                        Text(l("Your bookshelf"), color = white, fontFamily = FontFamily.Serif, fontSize = 35.sp, lineHeight = 40.sp)
-                        Spacer(Modifier.height(8.dp))
-                        Text(l("A little quiet. A whole new world."), color = muted, fontSize = 13.sp)
-                        Spacer(Modifier.height(18.dp))
-                        ShelfIllustration(Modifier.fillMaxWidth().height(48.dp))
+                        if (searchOpen) OutlinedTextField(query, { query = it }, singleLine = true,
+                            placeholder = { Text(l("Search books and authors")) },
+                            shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth().padding(bottom = 16.dp, end = 8.dp))
                     }
+                    if (visible.isNotEmpty() && query.isBlank()) {
+                        LazyRow(contentPadding = PaddingValues(horizontal = 20.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            items(visible, key = { it.key }) { entry ->
+                                BookCover(entry, details[entry.key], artwork, Modifier.width(136.dp).height(194.dp)
+                                    .clickable(onClickLabel = l("Open book")) { onSelect(entry.key) }
+                                    .semantics { contentDescription = details[entry.key]?.title ?: entry.title })
+                            }
+                        }
+                    }
+                }
+                item("resume_book") {
                     if (recent != null && query.isBlank()) {
-                        Text(l("Pick up where you left off"), color = bookGold, fontFamily = FontFamily.Serif, fontSize = 21.sp,
-                            modifier = Modifier.padding(start = 24.dp, bottom = 12.dp))
+                        Text(l("Pick up where you left off"), color = white, fontFamily = headingFont, fontWeight = FontWeight.SemiBold,
+                            fontSize = 21.sp, modifier = Modifier.padding(start = 20.dp, top = 14.dp, bottom = 6.dp))
                         BookCard(recent, details[recent.key], artwork, saved[recent.key], { onSelect(recent.key) }, { continueBook(recent) }, featured = true, playingId = playingId)
                     }
-                    Row(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 18.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text(l("All books"), color = white, fontFamily = FontFamily.Serif, fontSize = 24.sp, modifier = Modifier.weight(1f))
-                        Text("${books.size}", color = bookGold, fontSize = 13.sp)
-                    }
-                    if (books.isNotEmpty()) OutlinedTextField(query, { query = it }, singleLine = true,
-                        placeholder = { Text(l("Search books and authors"), fontSize = 13.sp) }, leadingIcon = { Icon(Icons.Default.Search, null) },
-                        shape = RoundedCornerShape(16.dp), colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = bookGold,
-                            unfocusedBorderColor = bookGold.copy(alpha = .18f)), modifier = Modifier.fillMaxWidth().padding(start = 24.dp, end = 24.dp, bottom = 18.dp))
                 }
-                items(visible, key = { it.key }, contentType = { "book_folder" }) { entry ->
-                    EntryReveal { BookCard(entry, details[entry.key], artwork, saved[entry.key], { onSelect(entry.key) }, { continueBook(entry) }, playingId = playingId) }
+                if (archiveMatches.isNotEmpty() || query.isBlank()) item("finished_shelf") {
+                    FinishedBooksShelf(archiveMatches, localKeys, onSelect)
+                }
+                item("all_books") {
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 18.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(l("All books"), color = white, fontFamily = headingFont, fontWeight = FontWeight.SemiBold, fontSize = 21.sp, modifier = Modifier.weight(1f))
+                        Text("${books.size}", color = muted, fontSize = 13.sp)
+                    }
+                }
+                val listed = if (query.isBlank()) visible.filterNot { it.key == recent?.key } else visible
+                items(listed, key = { it.key }, contentType = { "book_folder" }) { entry ->
+                    BookCard(entry, details[entry.key], artwork, saved[entry.key], { onSelect(entry.key) }, { continueBook(entry) }, playingId = playingId)
                 }
                 if (books.isEmpty()) item("empty") {
                     Column(Modifier.padding(24.dp)) {
@@ -200,7 +231,7 @@ private val bookGold = bookAccent
                         Text(l("Put each book in its own folder inside Audiobooks or Аудиокниги, then rescan the library. Chapters will appear together."),
                             color = muted, fontSize = 14.sp, lineHeight = 22.sp)
                     }
-                } else if (visible.isEmpty()) item("no_matches") {
+                } else if (visible.isEmpty() && archiveMatches.isEmpty()) item("no_matches") {
                     Text(l("No matching books"), color = muted, modifier = Modifier.padding(24.dp))
                 }
             }
@@ -215,13 +246,12 @@ private val bookGold = bookAccent
     val scale by animateFloatAsState(if (pressed) .975f else 1f, tween(160), label = "book press")
     Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp).clip(RoundedCornerShape(20.dp))
         .graphicsLayer { scaleX = scale; scaleY = scale }
-        .background(if (featured) bookGold.copy(alpha = .09f) else panel)
-        .border(.5.dp, bookGold.copy(alpha = if (featured) .35f else .12f), RoundedCornerShape(20.dp))) {
+        .background(if (featured) raised else panel)) {
         Row(Modifier.fillMaxWidth().clickable(interactionSource = interactions, indication = LocalIndication.current, onClick = onOpen).padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
             BookCover(book, details, artwork, Modifier.width(74.dp).height(104.dp), moving = book.chapters.any { it.id == playingId })
             Spacer(Modifier.width(16.dp))
             Column(Modifier.weight(1f)) {
-                Text(details?.title ?: book.title, color = white, fontFamily = FontFamily.Serif, fontSize = 20.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(details?.title ?: book.title, color = white, fontFamily = headingFont, fontWeight = FontWeight.SemiBold, fontSize = 20.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 Spacer(Modifier.height(6.dp))
                 Text(details?.author?.ifBlank { book.author } ?: book.author.ifBlank { l("Unknown author") }, color = bookGold, fontSize = 12.sp,
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -235,7 +265,7 @@ private val bookGold = bookAccent
         Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 16.dp)) {
             if (bookmark != null) {
                 LinearProgressIndicator(progress = { bookProgress(book, bookmark) }, modifier = Modifier.fillMaxWidth().height(3.dp).clip(RoundedCornerShape(50)),
-                    color = bookGold, trackColor = bookGold.copy(alpha = .12f))
+                    color = accent, trackColor = muted.copy(alpha = .25f))
                 BookmarkCaption(book, bookmark, Modifier.padding(vertical = 10.dp))
             }
             BookPlayButton(bookmark, onResume, Modifier.fillMaxWidth())
@@ -245,7 +275,7 @@ private val bookGold = bookAccent
 
 @Composable private fun BookPlayButton(bookmark: BookBookmark?, onPlay: () -> Unit, modifier: Modifier) {
     Button(onClick = onPlay, modifier = modifier.heightIn(min = 46.dp), shape = RoundedCornerShape(12.dp),
-        colors = ButtonDefaults.buttonColors(containerColor = bookGold, contentColor = Color(0xFF241B13))) {
+        colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = MaterialTheme.colorScheme.onPrimary)) {
         Icon(if (bookmark?.completed == true) Icons.Default.Replay else Icons.Default.PlayArrow, null, Modifier.size(20.dp))
         Spacer(Modifier.width(8.dp))
         Text(l(if (bookmark == null) "Start listening" else if (bookmark.completed) "Listen again" else "Continue listening"), fontWeight = FontWeight.SemiBold)
@@ -286,23 +316,128 @@ private val bookGold = bookAccent
         val art = bookCoverUri(book, details, artwork)
         // Reset a failed local illustration request when its cached file becomes available.
         LaunchedEffect(art) { failed = false }
-        if (art != null && !failed) AsyncImage(art, contentDescription = l("Book cover"), contentScale = ContentScale.Crop,
+        if (art != null && !failed) AsyncImage(art, contentDescription = null, contentScale = ContentScale.Crop,
             modifier = Modifier.fillMaxSize(), onError = { failed = true })
         Box(Modifier.fillMaxHeight().width(7.dp).background(Brush.horizontalGradient(listOf(Color.Black.copy(alpha = .35f), Color.Transparent))))
     }
 }
 
-@Composable private fun ShelfIllustration(modifier: Modifier) {
-    Canvas(modifier) {
-        val palette = listOf(Color(0xFF527570), Color(0xFF8B5960), bookGold, Color(0xFF667395))
-        val unit = size.width / 24
-        repeat(20) { i ->
-            val h = size.height * (.42f + (i * 7 % 11) / 20f)
-            val x = i * unit * 1.2f
-            drawRoundRect(palette[i % palette.size].copy(alpha = .55f), Offset(x, size.height - h),
-                androidx.compose.ui.geometry.Size(unit * .78f, h), androidx.compose.ui.geometry.CornerRadius(2f))
-            drawLine(bookGold.copy(alpha = .55f), Offset(x + 2, size.height - h + 7), Offset(x + unit * .78f - 2, size.height - h + 7), 1f)
+@OptIn(ExperimentalFoundationApi::class)
+@Composable private fun FinishedBooksShelf(books: List<ArchivedBook>, localKeys: Set<String>, onOpen: (String) -> Unit) {
+    val state = rememberLazyListState()
+    val scope = rememberCoroutineScope()
+    val motion = LocalVisualMotion.current
+    val newest = books.firstOrNull()?.key
+    var previousNewest by remember { mutableStateOf(newest) }
+    var arrivingKey by remember { mutableStateOf<String?>(null) }
+    val arrival = remember { Animatable(1f) }
+    LaunchedEffect(newest, motion) {
+        val changed = newest != null && previousNewest != newest
+        previousNewest = newest
+        arrivingKey = if (motion && changed) newest else null
+        if (arrivingKey != null) {
+            arrival.snapTo(0f)
+            arrival.animateTo(1f, spring(dampingRatio = .65f, stiffness = 330f))
+            arrivingKey = null
         }
-        drawLine(bookGold.copy(alpha = .4f), Offset(0f, size.height), Offset(size.width, size.height), 2f)
+    }
+    val canMoveBack by remember { derivedStateOf { state.canScrollBackward } }
+    val canMoveForward by remember { derivedStateOf { state.canScrollForward } }
+    Column(Modifier.fillMaxWidth().padding(top = 16.dp)) {
+        Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(l("Finished bookshelf"), Modifier.weight(1f), color = white, fontFamily = headingFont,
+                fontSize = 21.sp, fontWeight = FontWeight.SemiBold)
+            if (books.size > 1) {
+                val move: (Int) -> Unit = { direction ->
+                    scope.launch {
+                        val target = (state.firstVisibleItemIndex + direction).coerceIn(books.indices)
+                        if (motion) state.animateScrollToItem(target) else state.scrollToItem(target)
+                    }
+                }
+                IconButton(onClick = { move(-1) }, enabled = canMoveBack) {
+                    Icon(Icons.Default.ChevronLeft, l("Previous books"))
+                }
+                IconButton(onClick = { move(1) }, enabled = canMoveForward) {
+                    Icon(Icons.Default.ChevronRight, l("Next books"))
+                }
+            }
+        }
+        if (books.isEmpty()) {
+            Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp).height(77.dp)
+                .clip(RoundedCornerShape(12.dp)).bookshelfFrame(55.dp)) {
+                Text(l("Finished books will appear here"), color = Color(0xFFE0D6CA), fontSize = 14.sp,
+                    modifier = Modifier.align(Alignment.TopStart).padding(horizontal = 13.dp, vertical = 16.dp))
+            }
+            return@Column
+        }
+        Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp).clip(RoundedCornerShape(12.dp)).bookshelfFrame(192.dp)) {
+            LazyRow(state = state,
+                flingBehavior = rememberSnapFlingBehavior(lazyListState = state),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 22.dp, bottom = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                items(books, key = { it.key }, contentType = { "archived_cover" }) { book ->
+                    val available = book.key in localKeys
+                    val placement = if (motion) Modifier.animateItem(fadeInSpec = tween(220), placementSpec = tween(280)) else Modifier
+                    Column(placement.width(126.dp).then(if (available) Modifier.clickable { onOpen(book.key) } else Modifier)) {
+                        Box(Modifier.fillMaxWidth().height(170.dp).graphicsLayer {
+                            transformOrigin = androidx.compose.ui.graphics.TransformOrigin(.5f, 1f)
+                            val distance = if (motion && state.isScrollInProgress) {
+                                val info = state.layoutInfo
+                                val item = info.visibleItemsInfo.firstOrNull { it.key == book.key }
+                                val center = (info.viewportStartOffset + info.viewportEndOffset) / 2f
+                                if (item == null || center <= 0f) 0f
+                                else ((item.offset + item.size / 2f - center) / center).coerceIn(-1f, 1f)
+                            } else 0f
+                            val drop = if (arrivingKey == book.key) (1f - arrival.value) else 0f
+                            rotationY = distance * -10f
+                            rotationZ = distance * 3f - drop * 3f
+                            translationY = -drop * 20.dp.toPx()
+                            cameraDistance = 900.dp.toPx()
+                        }.clip(RoundedCornerShape(topStart = 4.dp, topEnd = 8.dp, bottomEnd = 6.dp, bottomStart = 4.dp))
+                            .background(Color(0xFF293C55)), contentAlignment = Alignment.Center) {
+                            if (book.cover == null) Icon(Icons.Default.AutoStories, null, tint = Color(0xFFDCE6FA), modifier = Modifier.size(36.dp))
+                            else AsyncImage(book.cover, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                            Box(Modifier.align(Alignment.CenterStart).fillMaxHeight().width(10.dp)
+                                .background(Brush.horizontalGradient(listOf(Color.Black.copy(alpha = .7f),
+                                    Color.White.copy(alpha = .14f), Color.Black.copy(alpha = .18f), Color.Transparent))))
+                            Box(Modifier.align(Alignment.CenterEnd).fillMaxHeight().width(2.dp)
+                                .background(Color.White.copy(alpha = .23f)))
+                            Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(3.dp)
+                                .background(Color.Black.copy(alpha = .44f)))
+                        }
+                        Spacer(Modifier.height(15.dp))
+                        Text(book.title, color = white, fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(top = 6.dp), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        if (book.author.isNotBlank()) Text(book.author, color = muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        if (!available) Text(l("Audio removed"), color = muted, fontSize = 12.sp)
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun Modifier.bookshelfFrame(boardHeight: androidx.compose.ui.unit.Dp) = drawWithCache {
+    val boardY = boardHeight.toPx()
+    val lip = 14.dp.toPx()
+    val post = 4.dp.toPx()
+    val backing = Brush.verticalGradient(listOf(Color(0xFF221915), Color(0xFF32241E), Color(0xFF1C1512)),
+        endY = boardY)
+    val wood = Brush.verticalGradient(
+        0f to Color(0xFF946249), .16f to Color(0xFF714B38), .77f to Color(0xFF503425), 1f to Color(0xFF311F18),
+        startY = boardY, endY = boardY + lip)
+    val shadow = Brush.verticalGradient(listOf(Color.Black.copy(alpha = .52f), Color.Transparent),
+        startY = boardY + lip, endY = boardY + lip + 6.dp.toPx())
+    onDrawBehind {
+        drawRect(backing, size = Size(size.width, boardY))
+        drawRect(Color(0xFF513426), size = Size(post, boardY))
+        drawRect(Color(0xFF513426), topLeft = Offset(size.width - post, 0f), size = Size(post, boardY))
+        drawRect(wood, topLeft = Offset(0f, boardY), size = Size(size.width, lip))
+        drawRect(shadow, topLeft = Offset(0f, boardY + lip), size = Size(size.width, 6.dp.toPx()))
+        repeat(5) { line ->
+            val y = boardY + lip * (.24f + line * .12f)
+            drawLine(Color(0xFFB98868).copy(alpha = .12f), Offset(size.width * (line % 3) * .12f, y),
+                Offset(size.width * (.72f + line % 3 * .13f), y + .5.dp.toPx()), .65.dp.toPx())
+        }
     }
 }

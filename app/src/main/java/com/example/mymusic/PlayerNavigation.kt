@@ -11,18 +11,21 @@ import androidx.compose.runtime.saveable.listSaver
 internal class PlayerNavigation(
     initialPage: String = "library",
     initialBase: String = "library",
-    initialOrigin: String = "library"
+    initialOrigin: String = "library",
+    initialQueueOrigin: String = "library"
 ) {
     var page by mutableStateOf(initialPage)
     var basePage by mutableStateOf(initialBase)
         private set
     private var collectionOrigin by mutableStateOf(initialOrigin)
+    private var queueOrigin by mutableStateOf(initialQueueOrigin)
     val contentPage: String get() = if (page == "player") basePage else page
 
     fun home() {
         page = "library"
         basePage = "library"
         collectionOrigin = "library"
+        queueOrigin = "library"
     }
 
     fun openPlayer() {
@@ -36,6 +39,11 @@ internal class PlayerNavigation(
         page = destination
     }
 
+    fun openQueue() {
+        queueOrigin = page
+        page = "queue"
+    }
+
     fun closePlayer() { page = basePage }
     fun closeCollection() { page = collectionOrigin }
 
@@ -44,6 +52,7 @@ internal class PlayerNavigation(
             "equalizer" -> equalizerReturnPage
             "stats", "appearance" -> "settings"
             "album", "artist" -> collectionOrigin
+            "queue" -> queueOrigin
             "player" -> basePage
             else -> "library"
         }
@@ -51,8 +60,8 @@ internal class PlayerNavigation(
 
     companion object {
         val Saver = listSaver<PlayerNavigation, String>(
-            save = { listOf(it.page, it.basePage, it.collectionOrigin) },
-            restore = { PlayerNavigation(it[0], it[1], it[2]) }
+            save = { listOf(it.page, it.basePage, it.collectionOrigin, it.queueOrigin) },
+            restore = { PlayerNavigation(it[0], it[1], it[2], it.getOrElse(3) { "library" }) }
         )
     }
 }

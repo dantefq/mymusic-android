@@ -1,4 +1,5 @@
 <resources>
+    <string name="ui_new_mix">Новый микс</string>
     <string name="ui_statistics">Статистика</string>
     <string name="ui_liked_tracks">Любимые треки</string>
     <string name="ui_your_music_in_numbers">Твоя музыка в цифрах</string>

@@ -21,4 +21,15 @@ class LibraryGroupsTest {
         val tracks = listOf(song(1, "Echo", 10, 2), song(2, "Echo feat. Mira", 10, 1), song(3, "Other", 11, 1))
         assertEquals(listOf(2L, 1L), albumTracks(tracks, albumKey(tracks.first())).map { it.id })
     }
+
+    @Test fun commaSeparatedCreditsLinkToEachArtistsFullCatalog() {
+        val duet = song(1, "Echo, Mira")
+        val echoSolo = song(2, "Echo")
+        val miraSolo = song(3, "Mira")
+        val library = indexLibrary(listOf(duet, echoSolo, miraSolo))
+        assertEquals(listOf("Echo", "Mira"), artistNames(duet))
+        assertEquals(listOf(duet, echoSolo), library.artist("Echo"))
+        assertEquals(listOf(duet, miraSolo), library.artist("Mira"))
+        assertTrue(library.artist("Echo, Mira").isEmpty())
+    }
 }

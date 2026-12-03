@@ -1,4 +1,15 @@
 <resources>
+    <string name="ui_music_folder">Папка с музыкой</string>
+    <string name="ui_no_folder_selected">Папка не выбрана</string>
+    <string name="ui_only_from_selected_folder">Только из выбранной папки</string>
+    <string name="ui_choose_folder">Выбрать папку</string>
+    <string name="ui_choose_a_folder_in_device_storage">Выбери папку в памяти телефона или на карте памяти</string>
+    <string name="ui_music">Музыка</string>
+    <string name="ui_library_options">Действия медиатеки</string>
+    <string name="ui_smart_mix_color">Цвет кнопки «Умный микс»</string>
+    <string name="ui_lime">Лайм</string>
+    <string name="ui_decorative_animations">Декоративные анимации</string>
+    <string name="ui_album_columns">Столбцы альбомов</string>
     <string name="ui_appearance">Оформление</string>
     <string name="ui_customize_colors_and_type">Цвета и шрифты</string>
     <string name="ui_accent_color">Акцентный цвет</string>

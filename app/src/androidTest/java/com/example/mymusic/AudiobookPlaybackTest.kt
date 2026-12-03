@@ -39,6 +39,7 @@ class AudiobookPlaybackTest {
         val uris = mutableListOf<Uri>()
         val stamp = System.currentTimeMillis()
         val bookmarks = BookBookmarks(context)
+        val archivePrefs = context.getSharedPreferences("finished_books", 0)
         val playbackPrefs = context.getSharedPreferences("playback", 0)
         val oldMode = playbackPrefs.getString("queue_mode", "off")
         val oldCrossfade = playbackPrefs.getInt("crossfade", 0)
@@ -179,7 +180,7 @@ class AudiobookPlaybackTest {
                 player.pause()
             }
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
-            waitFor("Back from book must return to bookshelf") { texts(context.localized("Your bookshelf")).isNotEmpty() }
+            waitFor("Back from book must return to bookshelf") { texts(context.localized("Finished bookshelf")).isNotEmpty() }
             Thread.sleep(400)
             repeat(5) {
                 if (texts(beta.title).isEmpty()) {
@@ -221,10 +222,26 @@ class AudiobookPlaybackTest {
             }
             onMain { player.seekTo(9500); player.play() }
             waitFor("Last chapter marks only this book as finished") { bookmarks.get(beta.key)?.completed == true }
+            waitFor("Completed book is saved independently from its audio") {
+                archivePrefs.getString(beta.key, null)?.contains(beta.title) == true
+            }
             assertFalse(bookmarks.get(alpha.key)!!.completed)
             switchToMusic()
             Thread.sleep(250)
             assertTrue("Switching to music must preserve finished status", BookBookmarks(context).get(beta.key)!!.completed)
+            val deletedChapter = beta.chapters.single()
+            val deletedUri = Uri.parse(deletedChapter.uri)
+            context.contentResolver.delete(deletedUri, null, null)
+            uris.remove(deletedUri)
+            db.tracks().deleteIds(listOf(deletedChapter.id))
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+            repeat(5) {
+                if (texts(context.localized("Audio removed")).isEmpty()) { swipeUp(); Thread.sleep(250) }
+            }
+            waitFor("Removed audio keeps its entry on the finished shelf") {
+                texts(beta.title).isNotEmpty() && texts(context.localized("Audio removed")).isNotEmpty()
+            }
+            screenshot("qa-finished-shelf.png")
         } finally {
             instrumentation.runOnMainSync {
                 controller?.let { player ->
@@ -244,6 +261,11 @@ class AudiobookPlaybackTest {
             db.tracks().deleteIds(fixtureTracks.map { it.id })
             db.plays().deleteTracks(fixtureTracks.map { it.id })
             books.forEach {
+                archivePrefs.getString(it.key, null)?.let { entry ->
+                    val cover = org.json.JSONObject(entry).optString("cover")
+                    Uri.parse(cover).path?.takeIf(String::isNotBlank)?.let { path -> java.io.File(path).delete() }
+                }
+                archivePrefs.edit().remove(it.key).commit()
                 context.getSharedPreferences("book_bookmarks", 0).edit().remove(it.key).commit()
                 context.getSharedPreferences("book_metadata", 0).edit().remove(it.key).commit()
             }

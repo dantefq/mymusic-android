@@ -1,4 +1,9 @@
 <resources>
+    <string name="ui_finished_bookshelf">Прослушанные книги</string>
+    <string name="ui_finished_books_will_appear_here">Здесь появятся дослушанные книги.</string>
+    <string name="ui_previous_books">Предыдущие книги</string>
+    <string name="ui_next_books">Следующие книги</string>
+    <string name="ui_audio_removed">Аудиофайл удалён</string>
     <string name="ui_record_player">Пластинка</string>
     <string name="ui_sleep_timer">Таймер сна</string>
     <string name="ui_in_this_story">В этой истории</string>

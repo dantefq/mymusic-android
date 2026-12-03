@@ -22,7 +22,7 @@ import kotlin.math.sin
     val phase = remember { mutableFloatStateOf(0f) }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val context = LocalContext.current
-    val animationsEnabled = remember(context) {
+    val animationsEnabled = LocalVisualMotion.current && remember(context) {
         Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) > 0f
     }
     LaunchedEffect(playing, lifecycle, periodMs, animationsEnabled) {
@@ -34,12 +34,11 @@ import kotlin.math.sin
                 // of a 90/120 Hz display. Layer transforms still land on a vsync boundary.
                 delay(28)
                 withFrameNanos { frame ->
-                    if (previous == 0L) previous = frame
-                    val elapsed = frame - previous
-                    if (elapsed >= 33_000_000L) {
+                    if (previous != 0L) {
+                        val elapsed = frame - previous
                         phase.floatValue = (phase.floatValue + elapsed.coerceAtMost(100_000_000L) / (periodMs * 1_000_000f)) % 1f
-                        previous = frame
                     }
+                    previous = frame
                 }
             }
         }
